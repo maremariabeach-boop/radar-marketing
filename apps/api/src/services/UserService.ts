@@ -1,7 +1,7 @@
 import type {ProjectWithRole} from '@plunk/types';
 import dayjs from 'dayjs';
 
-import {API_URI, NODE_ENV} from '../app/constants.js';
+import {API_URI, COOKIE_DOMAIN, NODE_ENV} from '../app/constants.js';
 import {prisma} from '../database/prisma.js';
 import {wrapRedis} from '../database/redis.js';
 
@@ -14,6 +14,11 @@ import {Keys} from './keys.js';
  * e.g., "http://app.plunk.local" -> ".plunk.local"
  */
 function getCookieDomain(): string | undefined {
+  const configuredDomain = COOKIE_DOMAIN.trim().replace(/^\.+/, '').toLowerCase();
+  if (configuredDomain) {
+    return `.${configuredDomain}`;
+  }
+
   if (NODE_ENV === 'development') {
     return undefined;
   }

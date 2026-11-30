@@ -19,6 +19,8 @@ description: Configuration reference
 
 Set your subdomains here. The application automatically derives all internal and client-side URLs from these at container startup — you don't need to set `*_URI` or `NEXT_PUBLIC_*` variables manually.
 
+For domains with a multi-label public suffix (for example, `.com.br`), set `COOKIE_DOMAIN` to the registrable parent domain so authentication cookies can be shared by the dashboard and API, such as `.yourdomain.com.br`.
+
 | Variable           | Required | Description                                                                                                          | Example               |
 | ------------------ | -------- | -------------------------------------------------------------------------------------------------------------------- | --------------------- |
 | `API_DOMAIN`       | Yes      | Subdomain for the API server.                                                                                        | `api.yourdomain.com`  |

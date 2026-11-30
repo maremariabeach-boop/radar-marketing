@@ -30,6 +30,7 @@ export const API_URI = validateEnv('API_URI');
 export const DASHBOARD_URI = validateEnv('DASHBOARD_URI');
 export const LANDING_URI = validateEnv('LANDING_URI');
 export const WIKI_URI = validateEnv('WIKI_URI');
+export const COOKIE_DOMAIN = validateEnv('COOKIE_DOMAIN', '').trim();
 
 // S3-compatible storage (Minio)
 export const S3_ENDPOINT = validateEnv('S3_ENDPOINT', 'http://minio:9000');
