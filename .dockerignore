@@ -65,7 +65,11 @@ vitest.config.ts
 # Docker
 Dockerfile*
 docker
+!docker/
+docker/*
 !docker/nginx
+!docker/nginx/
+!docker/nginx/*
 !docker/*.sh
 .dockerignore
 

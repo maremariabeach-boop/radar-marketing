@@ -49,12 +49,31 @@ API and dashboard domains.
 
 Use the existing Amazon SES account in `sa-east-1`. Keep the account's current
 send quota; leave `EMAIL_RATE_LIMIT_PER_SECOND` unset so Plunk reads the SES
-quota at startup. Create Radar Marketing-specific configuration sets and an
-SNS topic so event delivery does not change any existing Radar or Mautic
-configuration. Subscribe the topic to
+quota at startup. Give Radar Marketing its own verified sender identity,
+`newsletter.maremaria.com.br`, and send from that subdomain. Do not add the
+existing root identity `maremaria.com.br` to Plunk: Plunk configures a custom
+MAIL FROM domain and disables feedback forwarding when an identity is verified.
+Keeping Plunk on its own identity prevents those changes from affecting Mautic
+or the existing Radar.
+
+Use `plunk.newsletter.maremaria.com.br` as its MAIL FROM domain. Create the
+identity, DKIM, MAIL FROM, configuration sets, and SNS topic without changing
+the existing `mare-maria-production` configuration set. Subscribe the new
+topic to
 `https://marketing-api.maremaria.com.br/webhooks/sns` and route sends,
 deliveries, opens, clicks, bounces, and complaints to it. The no-tracking
 configuration set should route sends, deliveries, bounces, and complaints.
+
+The runtime IAM principal needs `ses:SendRawEmail`, `ses:GetSendQuota`,
+`ses:GetIdentityVerificationAttributes`, `ses:GetIdentityDkimAttributes`,
+`ses:VerifyDomainDkim`, `ses:SetIdentityMailFromDomain`, and
+`ses:SetIdentityFeedbackForwardingEnabled`, scoped to the dedicated sender
+identity where the action supports resource scoping. Scope S3 runtime access to
+the assets bucket with `s3:ListBucket` on the bucket and `s3:PutObject` on its
+objects. Pre-create the bucket's public `s3:GetObject` policy; the runtime key
+does not need permission to change bucket policy. Provisioning the identity,
+configuration sets, SNS topic, bucket policy, and runtime key requires separate
+AWS setup permissions.
 
 Keep AWS credentials, database passwords, S3 keys, and `JWT_SECRET` in Railway
 service variables only. Allow the first administrator to sign up, then set
