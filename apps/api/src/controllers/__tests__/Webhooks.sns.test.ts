@@ -122,6 +122,31 @@ describe('Webhooks - SES event notifications', () => {
       expect(updated?.deliveredAt).not.toBeNull();
     });
 
+    it('records SES Send and keeps Delivery authoritative when SNS events arrive out of order', async () => {
+      const email = await sentEmail('ses-send-1');
+      await prisma.email.update({
+        where: {id: email.id},
+        data: {status: EmailStatus.SENDING, sentAt: null},
+      });
+
+      const accepted = await post(notification('Send', 'ses-send-1'));
+      expect(accepted.status).toBe(200);
+
+      const afterSend = await prisma.email.findUnique({where: {id: email.id}});
+      expect(afterSend?.status).toBe(EmailStatus.SENT);
+      expect(afterSend?.sentAt).not.toBeNull();
+      expect(
+        await prisma.event.findFirst({where: {emailId: email.id, name: 'email.send'}}),
+      ).not.toBeNull();
+
+      await post(notification('Delivery', 'ses-send-1'));
+      await post(notification('Send', 'ses-send-1'));
+
+      const afterLateSend = await prisma.email.findUnique({where: {id: email.id}});
+      expect(afterLateSend?.status).toBe(EmailStatus.DELIVERED);
+      expect(afterLateSend?.deliveredAt).not.toBeNull();
+    });
+
     it('stamps a first open', async () => {
       const email = await sentEmail('ses-open-1');
 

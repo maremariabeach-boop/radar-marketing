@@ -335,7 +335,7 @@ export class Webhooks {
       }
 
       // Handle outbound email event notifications (existing logic)
-      const eventType = body.eventType as 'Bounce' | 'Delivery' | 'Open' | 'Complaint' | 'Click';
+      const eventType = body.eventType as 'Send' | 'Bounce' | 'Delivery' | 'Open' | 'Complaint' | 'Click';
       const messageId = body.mail?.messageId;
 
       if (!messageId) {
@@ -401,6 +401,22 @@ export class Webhooks {
 
       // Process event based on type
       switch (eventType) {
+        case 'Send': {
+          signale.success(`[WEBHOOK] SES accepted email for ${email.contact.email} from ${email.project.name}`);
+          // The send worker normally stamps this first. Keep the SNS timestamp as a fallback
+          // for the case where SES's Send notification reaches us first. nextStatus below
+          // prevents a late Send notification from downgrading Delivery, Open, Click, Bounce,
+          // or Complaint, since SNS does not guarantee event order.
+          const sentAt = email.sentAt ?? now;
+          updateData.status = EmailStatus.SENT;
+          updateData.sentAt = sentAt;
+          eventData = {
+            ...baseEventData,
+            sentAt: sentAt.toISOString(),
+          };
+          break;
+        }
+
         case 'Delivery':
           signale.success(`[WEBHOOK] Delivery confirmed for ${email.contact.email} from ${email.project.name}`);
           updateData.status = EmailStatus.DELIVERED;

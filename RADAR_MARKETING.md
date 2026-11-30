@@ -17,15 +17,22 @@ to those users under the license terms. Do not put secrets in this repository.
 - PostgreSQL and Redis are separate Railway services. Plunk runs database
   migrations at container startup and needs both `DATABASE_URL` and
   `DIRECT_DATABASE_URL` to use the direct PostgreSQL connection.
-- Plunk needs S3-compatible storage whose uploaded objects are publicly
-  readable. `S3_PUBLIC_URL` is used to construct permanent object URLs;
-  Railway Buckets are private and do not satisfy that requirement by
-  themselves.
-- In the pinned `v0.15.0` source, the S3 client signs requests for `us-east-1`.
-  Put the dedicated public-assets bucket in `us-east-1`, even though SES is in
-  `sa-east-1`. Pre-create that bucket with public `GetObject` access. Plunk
-  only applies the default public-read policy when it creates a new bucket;
-  startup never replaces the policy on an existing bucket.
+- Plunk natively uploads editor images to S3-compatible storage and builds
+  permanent image URLs from `S3_PUBLIC_URL`. Since email clients need to fetch
+  those URLs without Plunk authentication, the simplest fit for the existing
+  private bucket is a standard CloudFront distribution with Origin Access
+  Control (OAC). Point `S3_PUBLIC_URL` at the distribution's default HTTPS
+  domain; no additional public hostname or certificate is needed.
+- Keep the dedicated assets bucket in `us-east-1`, where Plunk's S3 client
+  signs requests. Keep all four S3 Block Public Access controls enabled. Give
+  the CloudFront service principal `s3:GetObject` only for this bucket's
+  objects, conditioned on the Radar distribution ARN. Plunk's runtime IAM user
+  keeps `s3:PutObject` only for the same bucket. Do not enable public S3 ACLs,
+  public bucket policy, or S3 static website hosting.
+- Use the bucket's regional REST endpoint as the CloudFront origin. OAC signs
+  origin requests, so the bucket remains private while the CloudFront URLs are
+  readable by recipients. The existing bucket is pre-created; Plunk startup
+  does not replace policies on an existing bucket.
 
 ## Hostnames
 
