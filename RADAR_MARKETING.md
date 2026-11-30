@@ -24,18 +24,21 @@ to those users under the license terms. Do not put secrets in this repository.
 
 ## Hostnames
 
-The upstream container requires separate hostnames for the API, dashboard,
-landing page, and documentation. Railway routes all four to the Plunk service
-on port `80`:
+The upstream container routes by hostname through Nginx on port `80`. The
+current Railway plan permits two custom domains on this service, which covers
+the MVP API and dashboard routes:
 
 | Plunk setting | Hostname |
 | --- | --- |
 | `API_DOMAIN` | `marketing-api.maremaria.com.br` |
 | `DASHBOARD_DOMAIN` | `marketing.maremaria.com.br` |
-| `LANDING_DOMAIN` | `marketing-site.maremaria.com.br` |
-| `WIKI_DOMAIN` | `marketing-docs.maremaria.com.br` |
+| `LANDING_DOMAIN` | `marketing-site.maremaria.com.br` (not routed in the MVP) |
+| `WIKI_DOMAIN` | `marketing-docs.maremaria.com.br` (not routed in the MVP) |
 
-Use `USE_HTTPS=true` after Railway terminates TLS for these domains.
+Unsubscribe pages are served by the dashboard domain. The landing page and
+wiki hosts are configured but are not mapped on Railway under the current
+two-domain limit. Use `USE_HTTPS=true` because Railway terminates TLS for the
+API and dashboard domains.
 
 ## Amazon SES
 
