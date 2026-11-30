@@ -128,8 +128,12 @@ export class DomainService {
 
       // Disable feedback forwarding for verified domain
       try {
-        await disableFeedbackForwarding(domain.domain);
-        signale.info(`[DOMAIN-SERVICE] Disabled feedback forwarding for ${domain.domain}`);
+        const disabled = await disableFeedbackForwarding(domain.domain);
+        signale.info(
+          disabled
+            ? `[DOMAIN-SERVICE] Disabled feedback forwarding for ${domain.domain}`
+            : `[DOMAIN-SERVICE] Preserved feedback forwarding for shared identity ${domain.domain}`,
+        );
       } catch (error) {
         signale.error(`[DOMAIN-SERVICE] Error disabling feedback forwarding for ${domain.domain}:`, error);
       }
@@ -309,8 +313,12 @@ export class DomainService {
     // If domain is not used by any other project, remove it from AWS SES
     if (!domainExistsElsewhere) {
       try {
-        await deleteIdentity(domainName);
-        signale.info(`[DOMAIN] Removed AWS SES identity for ${domainName} (no longer used by any project)`);
+        const deleted = await deleteIdentity(domainName);
+        signale.info(
+          deleted
+            ? `[DOMAIN] Removed AWS SES identity for ${domainName} (no longer used by any project)`
+            : `[DOMAIN] Preserved shared AWS SES identity ${domainName}`,
+        );
       } catch (error) {
         // Log error but don't fail the domain removal if AWS cleanup fails
         signale.error(`[DOMAIN] Failed to remove AWS SES identity for ${domainName}:`, error);

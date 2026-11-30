@@ -81,34 +81,36 @@ export async function initializeBucket(): Promise<void> {
     }
   }
 
-  // Set public read policy for the bucket (both for new and existing buckets)
-  try {
-    const bucketPolicy = {
-      Version: '2012-10-17',
-      Statement: [
-        {
-          Sid: 'PublicReadGetObject',
-          Effect: 'Allow',
-          Principal: '*',
-          Action: ['s3:GetObject'],
-          Resource: [`arn:aws:s3:::${S3_BUCKET}/*`],
-        },
-      ],
-    };
+  // Only set the default public-read policy on a bucket created by this service.
+  // Existing buckets may be shared with other applications, so never replace
+  // their bucket-wide policy during startup.
+  if (!bucketExists) {
+    try {
+      const bucketPolicy = {
+        Version: '2012-10-17',
+        Statement: [
+          {
+            Sid: 'PublicReadGetObject',
+            Effect: 'Allow',
+            Principal: '*',
+            Action: ['s3:GetObject'],
+            Resource: [`arn:aws:s3:::${S3_BUCKET}/*`],
+          },
+        ],
+      };
 
-    await s3Client.send(
-      new PutBucketPolicyCommand({
-        Bucket: S3_BUCKET,
-        Policy: JSON.stringify(bucketPolicy),
-      }),
-    );
+      await s3Client.send(
+        new PutBucketPolicyCommand({
+          Bucket: S3_BUCKET,
+          Policy: JSON.stringify(bucketPolicy),
+        }),
+      );
 
-    if (!bucketExists) {
       signale.info(`[S3] Set public read policy for bucket: ${S3_BUCKET}`);
+    } catch (policyError) {
+      signale.error('[S3] Failed to set bucket policy:', policyError);
+      // Don't throw - bucket was created but policy failed
     }
-  } catch (policyError) {
-    signale.error('[S3] Failed to set bucket policy:', policyError);
-    // Don't throw - bucket was created but policy failed
   }
 }
 

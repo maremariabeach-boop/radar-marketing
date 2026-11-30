@@ -157,6 +157,9 @@ services:
       # Custom MAIL FROM subdomain (defaults to 'plunk'; override when
       # plunk.<your-domain> is already used for something else, e.g. a CDN)
       MAIL_FROM_SUBDOMAIN: ${MAIL_FROM_SUBDOMAIN:-}
+      # Optional verified identity owned by another sender. Plunk reuses its
+      # DKIM and MAIL FROM settings and preserves feedback forwarding/deletion.
+      SES_PRESERVE_SHARED_IDENTITY_DOMAIN: ${SES_PRESERVE_SHARED_IDENTITY_DOMAIN:-}
 
       # Optional: OAuth
       GITHUB_OAUTH_CLIENT: ${GITHUB_OAUTH_CLIENT:-}

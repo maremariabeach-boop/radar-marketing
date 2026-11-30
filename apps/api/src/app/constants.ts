@@ -51,6 +51,12 @@ export const AWS_SES_SECRET_ACCESS_KEY = validateEnv('AWS_SES_SECRET_ACCESS_KEY'
 // needs MX + TXT records that can't coexist with a CNAME.
 export const MAIL_FROM_SUBDOMAIN = validateEnv('MAIL_FROM_SUBDOMAIN', '').trim() || 'plunk';
 
+// Existing SES identity owned by another sender. This deployment may read and
+// send through it, but must not change its DKIM, MAIL FROM, forwarding, or identity state.
+export const SES_PRESERVE_SHARED_IDENTITY_DOMAIN = validateEnv('SES_PRESERVE_SHARED_IDENTITY_DOMAIN', '')
+  .trim()
+  .toLowerCase();
+
 // Email Processing Rate Limit (optional override)
 // If not set, will automatically fetch from AWS SES account quota
 // Set this to override AWS quota (useful for setting lower limits or testing)
@@ -103,7 +109,7 @@ export const SES_CONFIGURATION_SET_NO_TRACKING = validateEnv(
   'plunk-configuration-set-no-tracking',
 );
 // Check if no-tracking configuration set was explicitly provided (not using default)
-export const TRACKING_TOGGLE_ENABLED = process.env.SES_CONFIGURATION_SET_NO_TRACKING !== undefined;
+export const TRACKING_TOGGLE_ENABLED = (process.env.SES_CONFIGURATION_SET_NO_TRACKING?.trim() ?? '') !== '';
 
 // SMTP Server Configuration (optional)
 // SMTP server can run with or without a domain (runs without TLS in dev mode)

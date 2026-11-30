@@ -114,8 +114,12 @@ export async function checkDomainVerifications() {
           signale.success(`[DOMAIN-VERIFICATION] Domain ${sesIdentity.domain} is now verified!`);
 
           try {
-            await disableFeedbackForwarding(sesIdentity.domain);
-            signale.info(`[DOMAIN-VERIFICATION] Disabled feedback forwarding for ${sesIdentity.domain}`);
+            const disabled = await disableFeedbackForwarding(sesIdentity.domain);
+            signale.info(
+              disabled
+                ? `[DOMAIN-VERIFICATION] Disabled feedback forwarding for ${sesIdentity.domain}`
+                : `[DOMAIN-VERIFICATION] Preserved feedback forwarding for shared identity ${sesIdentity.domain}`,
+            );
           } catch (error) {
             signale.error(`[DOMAIN-VERIFICATION] Error disabling feedback forwarding: ${error}`);
           }

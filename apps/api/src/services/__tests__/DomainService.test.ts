@@ -21,8 +21,8 @@ describe('DomainService', () => {
     // DomainService swallows failures from these two, so an unmocked call is invisible
     // in the results while still hitting AWS on every run — and for anyone whose .env
     // holds real credentials it would mutate a live SES account.
-    vi.spyOn(SESService, 'deleteIdentity').mockResolvedValue(undefined);
-    vi.spyOn(SESService, 'disableFeedbackForwarding').mockResolvedValue(undefined);
+    vi.spyOn(SESService, 'deleteIdentity').mockResolvedValue(false);
+    vi.spyOn(SESService, 'disableFeedbackForwarding').mockResolvedValue(false);
   });
 
   // ========================================

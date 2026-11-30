@@ -6,6 +6,7 @@ import {
   AWS_SES_REGION,
   AWS_SES_SECRET_ACCESS_KEY,
   MAIL_FROM_SUBDOMAIN,
+  SES_PRESERVE_SHARED_IDENTITY_DOMAIN,
   SES_CONFIGURATION_SET,
   SES_CONFIGURATION_SET_NO_TRACKING,
   TRACKING_TOGGLE_ENABLED,
@@ -22,6 +23,9 @@ export const ses = new SES({
     secretAccessKey: AWS_SES_SECRET_ACCESS_KEY,
   },
 });
+
+const isPreservedSharedIdentity = (domain: string): boolean =>
+  SES_PRESERVE_SHARED_IDENTITY_DOMAIN !== '' && domain.trim().toLowerCase() === SES_PRESERVE_SHARED_IDENTITY_DOMAIN;
 
 interface SendRawEmailParams {
   from: {
@@ -234,6 +238,30 @@ export const getIdentities = async (domains: string[]): Promise<{domain: string;
  * Verify a domain and get DKIM tokens for DNS configuration
  */
 export const verifyDomain = async (domain: string): Promise<string[]> => {
+  if (isPreservedSharedIdentity(domain)) {
+    const [dkimResponse, mailFromResponse] = await Promise.all([
+      ses.getIdentityDkimAttributes({Identities: [domain]}),
+      ses.getIdentityMailFromDomainAttributes({Identities: [domain]}),
+    ]);
+    const dkim = dkimResponse.DkimAttributes?.[domain];
+    const mailFrom = mailFromResponse.MailFromDomainAttributes?.[domain];
+    const expectedMailFrom = `${MAIL_FROM_SUBDOMAIN}.${domain}`.toLowerCase();
+
+    if (
+      dkim?.DkimVerificationStatus !== 'Success' ||
+      !dkim.DkimTokens?.length ||
+      mailFrom?.MailFromDomain?.toLowerCase() !== expectedMailFrom ||
+      mailFrom.MailFromDomainStatus !== 'Success'
+    ) {
+      throw new Error(
+        `The preserved SES identity ${domain} is not fully verified with MAIL FROM ${expectedMailFrom}; refusing to change shared SES settings.`,
+      );
+    }
+
+    signale.info(`[SES] Reusing verified shared identity ${domain} without changing its settings`);
+    return dkim.DkimTokens;
+  }
+
   // Verify DKIM for the domain
   const DKIM = await ses.verifyDomainDkim({Domain: domain});
 
@@ -286,18 +314,30 @@ export const getDomainVerificationAttributes = async (domain: string) => {
 /**
  * Disable bounce/complaint forwarding for a verified domain
  */
-export const disableFeedbackForwarding = async (domain: string): Promise<void> => {
+export const disableFeedbackForwarding = async (domain: string): Promise<boolean> => {
+  if (isPreservedSharedIdentity(domain)) {
+    signale.info(`[SES] Preserving feedback forwarding for shared identity ${domain}`);
+    return false;
+  }
+
   await ses.setIdentityFeedbackForwardingEnabled({
     Identity: domain,
     ForwardingEnabled: false,
   });
+  return true;
 };
 
 /**
  * Delete a verified domain identity from AWS SES
  */
-export const deleteIdentity = async (domain: string): Promise<void> => {
+export const deleteIdentity = async (domain: string): Promise<boolean> => {
+  if (isPreservedSharedIdentity(domain)) {
+    signale.info(`[SES] Preserving shared identity ${domain}; it was not deleted`);
+    return false;
+  }
+
   await ses.deleteIdentity({Identity: domain});
+  return true;
 };
 
 /**

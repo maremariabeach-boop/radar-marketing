@@ -23,9 +23,9 @@ to those users under the license terms. Do not put secrets in this repository.
   themselves.
 - In the pinned `v0.15.0` source, the S3 client signs requests for `us-east-1`.
   Put the dedicated public-assets bucket in `us-east-1`, even though SES is in
-  `sa-east-1`. Pre-create that bucket with public `GetObject` access; Plunk
-  attempts to apply this policy itself, but logs and continues if the runtime
-  key cannot change bucket policies.
+  `sa-east-1`. Pre-create that bucket with public `GetObject` access. Plunk
+  only applies the default public-read policy when it creates a new bucket;
+  startup never replaces the policy on an existing bucket.
 
 ## Hostnames
 
@@ -47,33 +47,33 @@ API and dashboard domains.
 
 ## Amazon SES
 
-Use the existing Amazon SES account in `sa-east-1`. Keep the account's current
-send quota; leave `EMAIL_RATE_LIMIT_PER_SECOND` unset so Plunk reads the SES
-quota at startup. Give Radar Marketing its own verified sender identity,
-`newsletter.maremaria.com.br`, and send from that subdomain. Do not add the
-existing root identity `maremaria.com.br` to Plunk: Plunk configures a custom
-MAIL FROM domain and disables feedback forwarding when an identity is verified.
-Keeping Plunk on its own identity prevents those changes from affecting Mautic
-or the existing Radar.
+Reuse the existing verified SES identity `maremaria.com.br` in `sa-east-1`.
+Its DKIM status and MAIL FROM status are already `Success`, its MAIL FROM is
+`bounce.maremaria.com.br`, feedback forwarding is enabled, and the account
+quota is 50,000 messages per 24 hours at 14 per second. Leave
+`EMAIL_RATE_LIMIT_PER_SECOND` unset so Plunk reads that quota at startup.
 
-Use `plunk.newsletter.maremaria.com.br` as its MAIL FROM domain. Create the
-identity, DKIM, MAIL FROM, configuration sets, and SNS topic without changing
-the existing `mare-maria-production` configuration set. Subscribe the new
-topic to
-`https://marketing-api.maremaria.com.br/webhooks/sns` and route sends,
-deliveries, opens, clicks, bounces, and complaints to it. The no-tracking
-configuration set should route sends, deliveries, bounces, and complaints.
+Set `SES_PRESERVE_SHARED_IDENTITY_DOMAIN=maremaria.com.br` and
+`MAIL_FROM_SUBDOMAIN=bounce`. Plunk reads the existing DKIM and MAIL FROM
+attributes and sends through the verified root identity without changing its
+DKIM, MAIL FROM, forwarding, or identity state. Do not create a new SES
+identity or change the shared `mare-maria-production` configuration set.
 
-The runtime IAM principal needs `ses:SendRawEmail`, `ses:GetSendQuota`,
-`ses:GetIdentityVerificationAttributes`, `ses:GetIdentityDkimAttributes`,
-`ses:VerifyDomainDkim`, `ses:SetIdentityMailFromDomain`, and
-`ses:SetIdentityFeedbackForwardingEnabled`, scoped to the dedicated sender
-identity where the action supports resource scoping. Scope S3 runtime access to
-the assets bucket with `s3:ListBucket` on the bucket and `s3:PutObject` on its
-objects. Pre-create the bucket's public `s3:GetObject` policy; the runtime key
-does not need permission to change bucket policy. Provisioning the identity,
-configuration sets, SNS topic, bucket policy, and runtime key requires separate
-AWS setup permissions.
+Create one Radar-only configuration set named `radar-marketing` and one SNS
+topic named `radar-marketing-ses-events`. Route send, delivery, open, click,
+bounce, and complaint events from this configuration set to that topic. Subscribe
+it to `https://marketing-api.maremaria.com.br/webhooks/sns` after the API host is
+reachable. Leave `SES_CONFIGURATION_SET_NO_TRACKING` unset so Plunk uses this
+single event path and does not create or depend on a second configuration set.
+
+Use a dedicated public-assets bucket in `us-east-1`; do not reuse an existing
+Radar or Mautic bucket because Plunk's public assets require a bucket policy.
+Grant the runtime IAM user `ses:SendRawEmail` (restricted to
+`maremaria.com.br` and `radar-marketing`), `ses:GetSendQuota`, the three SES
+identity attribute read actions, `s3:ListBucket` on the exact bucket, and
+`s3:PutObject` on its objects. It does not need permission to create SES
+identities, change feedback forwarding, delete identities, or change bucket
+policies.
 
 Keep AWS credentials, database passwords, S3 keys, and `JWT_SECRET` in Railway
 service variables only. Allow the first administrator to sign up, then set
