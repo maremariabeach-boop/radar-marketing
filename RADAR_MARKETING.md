@@ -1,0 +1,60 @@
+# Radar Marketing deployment
+
+This repository starts from the unmodified Plunk `v0.15.0` release at commit
+`6c595c1c1ef18332203d71986f29723b979a311d`. The upstream repository and its
+`LICENSE` remain the source of truth for application code. This project is a
+standalone Maré Maria deployment and tracks its deployment configuration here.
+
+Plunk is licensed under GNU AGPL version 3. If this deployment is modified,
+the corresponding source for the version users interact with must be offered
+to those users under the license terms. Do not put secrets in this repository.
+
+## Railway layout
+
+- `radar-marketing` is a separate Railway project.
+- Plunk runs from the upstream Dockerfile as one container with `SERVICE=all`.
+- The container's Nginx listens on port `80` and routes by the request host.
+- PostgreSQL and Redis are separate Railway services. Plunk runs database
+  migrations at container startup and needs both `DATABASE_URL` and
+  `DIRECT_DATABASE_URL` to use the direct PostgreSQL connection.
+- Plunk needs S3-compatible storage whose uploaded objects are publicly
+  readable. `S3_PUBLIC_URL` is used to construct permanent object URLs;
+  Railway Buckets are private and do not satisfy that requirement by
+  themselves.
+
+## Hostnames
+
+The upstream container requires separate hostnames for the API, dashboard,
+landing page, and documentation. Railway routes all four to the Plunk service
+on port `80`:
+
+| Plunk setting | Hostname |
+| --- | --- |
+| `API_DOMAIN` | `marketing-api.maremaria.com.br` |
+| `DASHBOARD_DOMAIN` | `marketing.maremaria.com.br` |
+| `LANDING_DOMAIN` | `marketing-site.maremaria.com.br` |
+| `WIKI_DOMAIN` | `marketing-docs.maremaria.com.br` |
+
+Use `USE_HTTPS=true` after Railway terminates TLS for these domains.
+
+## Amazon SES
+
+Use the existing Amazon SES account in `sa-east-1`. Keep the account's current
+send quota; leave `EMAIL_RATE_LIMIT_PER_SECOND` unset so Plunk reads the SES
+quota at startup. Create Radar Marketing-specific configuration sets and an
+SNS topic so event delivery does not change any existing Radar or Mautic
+configuration. Subscribe the topic to
+`https://marketing-api.maremaria.com.br/webhooks/sns` and route sends,
+deliveries, opens, clicks, bounces, and complaints to it. The no-tracking
+configuration set should route sends, deliveries, bounces, and complaints.
+
+Keep AWS credentials, database passwords, S3 keys, and `JWT_SECRET` in Railway
+service variables only. Allow the first administrator to sign up, then set
+`DISABLE_SIGNUPS=true`.
+
+## MVP acceptance
+
+Use controlled test recipients. Confirm the dashboard, contact and segment
+creation, campaign editor, test send, immediate send, scheduled send, actual
+inbox receipt, SES event processing, unsubscribe flow, and duplicate-send
+prevention. A successful deploy or HTTP response alone is not acceptance.
