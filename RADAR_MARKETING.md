@@ -21,6 +21,11 @@ to those users under the license terms. Do not put secrets in this repository.
   readable. `S3_PUBLIC_URL` is used to construct permanent object URLs;
   Railway Buckets are private and do not satisfy that requirement by
   themselves.
+- In the pinned `v0.15.0` source, the S3 client signs requests for `us-east-1`.
+  Put the dedicated public-assets bucket in `us-east-1`, even though SES is in
+  `sa-east-1`. Pre-create that bucket with public `GetObject` access; Plunk
+  attempts to apply this policy itself, but logs and continues if the runtime
+  key cannot change bucket policies.
 
 ## Hostnames
 
