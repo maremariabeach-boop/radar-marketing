@@ -1433,7 +1433,12 @@ export class CampaignService {
       headers: buildEmailHeaders({
         emailClass,
         isCampaign: true,
-        customHeaders: {'X-Plunk-Test': 'true'},
+        customHeaders: {
+          'X-Plunk-Test': 'true',
+          // SES publishes this tag with Send/Delivery notifications so the webhook can
+          // acknowledge preview events, which intentionally have no persisted Email row.
+          'X-SES-MESSAGE-TAGS': 'plunk-test=true',
+        },
       }),
       tracking: false, // Disable tracking for test emails
     });

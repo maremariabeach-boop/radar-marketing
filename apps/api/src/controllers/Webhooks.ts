@@ -353,6 +353,18 @@ export class Webhooks {
       });
 
       if (!email) {
+        const testTag = body.mail?.tags?.['plunk-test'];
+        const isUntrackedPlunkTest = Array.isArray(testTag) && testTag.includes('true');
+
+        // Campaign previews are deliberately sent without tracking or an Email row. SES still
+        // publishes Send and Delivery for the preview; acknowledge those tagged events so SNS
+        // does not retry them. Matched campaign/transactional events continue through the
+        // normal path below, and unknown untagged message IDs keep their existing 404 behavior.
+        if (isUntrackedPlunkTest && (eventType === 'Send' || eventType === 'Delivery')) {
+          signale.info(`[WEBHOOK] Acknowledged ${eventType} event for an untracked Plunk test email`);
+          return res.status(200).json({success: true, ignored: true});
+        }
+
         // Error level for the same reason as a signature failure: an event that matches no
         // email row is silently lost, and SES gives up after its retries. A run of these
         // means the send path is not stamping `messageId`, which is invisible from outside.

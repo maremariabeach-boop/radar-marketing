@@ -337,6 +337,24 @@ describe('Webhooks - SES event notifications', () => {
 
       expect(captured.status).toBe(404);
     });
+
+    it('acknowledges only tagged, untracked Plunk preview Send and Delivery events', async () => {
+      const previewEvent = (eventType: string) => ({
+        eventType,
+        mail: {
+          messageId: `ses-preview-${eventType.toLowerCase()}`,
+          timestamp: new Date().toISOString(),
+          tags: {'plunk-test': ['true']},
+        },
+      });
+
+      expect((await post(previewEvent('Send'))).status).toBe(200);
+      expect((await post(previewEvent('Delivery'))).status).toBe(200);
+
+      // A missing database row is still an error for ordinary, untagged SES events.
+      expect((await post(notification('Send', 'ses-unmatched-send'))).status).toBe(404);
+      expect((await post(notification('Delivery', 'ses-unmatched-delivery'))).status).toBe(404);
+    });
   });
   /**
    * Mail addressed to `@simulator.amazonses.com` is how AWS documents rehearsing bounce and
