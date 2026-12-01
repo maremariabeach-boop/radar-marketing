@@ -287,6 +287,10 @@ export async function createEmailWorker() {
           reply: email.replyTo || undefined,
           headers: outboundHeaders,
           tracking: shouldTrack,
+          tags: {
+            plunk_email_id: emailId,
+            ...(email.campaignId ? {plunk_campaign_id: email.campaignId} : {}),
+          },
           attachments: email.attachments as {filename: string; content: string; contentType: string}[] | null,
         });
 
