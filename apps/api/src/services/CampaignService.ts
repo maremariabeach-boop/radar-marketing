@@ -1395,23 +1395,6 @@ export class CampaignService {
   public static async sendTest(projectId: string, campaignId: string, testEmail: string): Promise<void> {
     const campaign = await this.get(projectId, campaignId);
 
-    // Validate that the test email belongs to a project member
-    const membership = await prisma.membership.findFirst({
-      where: {
-        projectId,
-        user: {
-          email: testEmail,
-        },
-      },
-      include: {
-        user: true,
-      },
-    });
-
-    if (!membership) {
-      throw new HttpException(403, 'Test emails can only be sent to project members');
-    }
-
     // Verify domain is registered and verified before sending
     await DomainService.verifyEmailDomain(campaign.from, projectId);
 
