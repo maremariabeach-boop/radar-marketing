@@ -107,11 +107,11 @@ const ARCHIVABLE_STATUSES: ReadonlyArray<CampaignStatus> = [
 ];
 
 const statusBadgeConfig: Record<CampaignStatus, {label: string; variant: 'neutral' | 'default' | 'success'}> = {
-  DRAFT: {label: 'Draft', variant: 'neutral'},
-  SCHEDULED: {label: 'Scheduled', variant: 'default'},
-  SENDING: {label: 'Sending', variant: 'default'},
-  SENT: {label: 'Sent', variant: 'success'},
-  CANCELLED: {label: 'Cancelled', variant: 'neutral'},
+  DRAFT: {label: 'Rascunho', variant: 'neutral'},
+  SCHEDULED: {label: 'Agendada', variant: 'default'},
+  SENDING: {label: 'Enviando', variant: 'default'},
+  SENT: {label: 'Enviada', variant: 'success'},
+  CANCELLED: {label: 'Cancelada', variant: 'neutral'},
 };
 
 const getStatusBadge = (status: CampaignStatus) => {
@@ -681,23 +681,23 @@ export default function CampaignsPage() {
 
   return (
     <>
-      <NextSeo title="Campaigns" />
+      <NextSeo title="Campanhas" />
       <DashboardLayout>
         <div className="space-y-6">
           {/* Header */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="flex-1 min-w-0">
-              <h1 className="text-2xl sm:text-3xl font-bold text-neutral-900">Campaigns</h1>
+              <h1 className="text-2xl sm:text-3xl font-bold text-neutral-900">Campanhas</h1>
               <p className="text-neutral-500 mt-2 text-sm sm:text-base">
-                One-off emails sent to a list of contacts. {data?.total ? `${data.total} total` : ''}
+                E-mails enviados a grupos de contatos. {data?.total ? `${data.total} no total` : ''}
               </p>
             </div>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button className="w-full sm:w-auto">
                   <Plus className="h-4 w-4" />
-                  <span className="hidden sm:inline">Create campaign</span>
-                  <span className="sm:hidden">Create</span>
+                  <span className="hidden sm:inline">Criar campanha</span>
+                  <span className="sm:hidden">Criar</span>
                   <ChevronDown className="h-4 w-4 ml-1" />
                 </Button>
               </DropdownMenuTrigger>
@@ -752,7 +752,7 @@ export default function CampaignsPage() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
               <Input
                 type="text"
-                placeholder="Search campaigns…"
+                placeholder="Buscar campanhas…"
                 value={searchInput}
                 onChange={e => setSearchInput(e.target.value)}
                 className="pl-10 pr-10 h-8 text-xs"
@@ -909,14 +909,14 @@ export default function CampaignsPage() {
                     // Genuinely empty project — first-run state.
                     <EmptyState
                       icon={Mail}
-                      title="No campaigns yet"
-                      description="Send one-off emails to groups of contacts."
+                      title="Nenhuma campanha ainda"
+                      description="Envie e-mails pontuais para grupos de contatos."
                       action={
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button>
                               <Plus className="h-4 w-4" />
-                              Create Campaign
+                              Criar campanha
                               <ChevronDown className="h-4 w-4 ml-1" />
                             </Button>
                           </DropdownMenuTrigger>

@@ -200,12 +200,6 @@ export default function CampaignDetailsPage() {
     revalidateOnFocus: false,
   });
 
-  // Fetch project members for test email
-  const {data: projectMembers} = useSWR<{data: Array<{userId: string; email: string; role: string}>}>(
-    id && campaign?.data.projectId ? `/projects/${campaign.data.projectId}/members` : null,
-    {revalidateOnFocus: false},
-  );
-
   const [editedCampaign, setEditedCampaign] = useState<Partial<Campaign>>({});
   const [scheduledDateTime, setScheduledDateTime] = useState('');
   const [selectedPreset, setSelectedPreset] = useState<string | null>(null);
@@ -324,8 +318,9 @@ export default function CampaignDetailsPage() {
   };
 
   const handleSendTestEmail = async () => {
-    if (!testEmailAddress) {
-      toast.error('Please select a project member');
+    const recipient = testEmailAddress.trim();
+    if (!recipient) {
+      toast.error('Informe o endereço de e-mail para o teste.');
       return;
     }
 
@@ -333,10 +328,10 @@ export default function CampaignDetailsPage() {
 
     try {
       await network.fetch<{success: boolean; message: string}>('POST', `/campaigns/${id}/test`, {
-        email: testEmailAddress,
+        email: recipient,
       } as any);
 
-      toast.success(`Test email sent to ${testEmailAddress}`);
+      toast.success(`E-mail de teste enviado para ${recipient}`);
       setDialog({type: 'none'});
       setTestEmailAddress('');
     } catch (error) {
@@ -565,7 +560,7 @@ export default function CampaignDetailsPage() {
                   <DropdownMenuTrigger asChild>
                     <Button type="button" className="flex-1 sm:flex-none">
                       <Send className="h-4 w-4" />
-                      <span className="hidden sm:inline">Send</span>
+                      <span className="hidden sm:inline">Enviar</span>
                       <ChevronDown className="h-4 w-4 sm:ml-1" />
                     </Button>
                   </DropdownMenuTrigger>
@@ -574,9 +569,9 @@ export default function CampaignDetailsPage() {
                       <div className="flex items-start gap-3">
                         <TestTube className="h-4 w-4 mt-0.5 text-neutral-700" />
                         <div className="flex flex-col gap-0.5 flex-1">
-                          <span className="font-medium text-sm">Send test email</span>
+                          <span className="font-medium text-sm">Enviar e-mail de teste</span>
                           <span className="text-xs text-neutral-500 leading-snug">
-                            Preview in your inbox before sending
+                            Receba uma prévia antes do envio da campanha
                           </span>
                         </div>
                       </div>
@@ -585,9 +580,9 @@ export default function CampaignDetailsPage() {
                       <div className="flex items-start gap-3">
                         <Send className="h-4 w-4 mt-0.5 text-neutral-700" />
                         <div className="flex flex-col gap-0.5 flex-1">
-                          <span className="font-medium text-sm">Send now</span>
+                          <span className="font-medium text-sm">Enviar agora</span>
                           <span className="text-xs text-neutral-500 leading-snug">
-                            Send immediately to all recipients
+                            Enviar imediatamente para todos os destinatários
                           </span>
                         </div>
                       </div>
@@ -596,8 +591,8 @@ export default function CampaignDetailsPage() {
                       <div className="flex items-start gap-3">
                         <Calendar className="h-4 w-4 mt-0.5 text-neutral-700" />
                         <div className="flex flex-col gap-0.5 flex-1">
-                          <span className="font-medium text-sm">Schedule for later</span>
-                          <span className="text-xs text-neutral-500 leading-snug">Choose a specific date and time</span>
+                          <span className="font-medium text-sm">Agendar envio</span>
+                          <span className="text-xs text-neutral-500 leading-snug">Escolha a data e o horário</span>
                         </div>
                       </div>
                     </DropdownMenuItem>
@@ -887,38 +882,34 @@ export default function CampaignDetailsPage() {
           <Dialog open={dialog.type === 'testEmail'} onOpenChange={open => !open && setDialog({type: 'none'})}>
             <DialogContent className="sm:max-w-md">
               <DialogHeader>
-                <DialogTitle>Send a preview</DialogTitle>
+                <DialogTitle>Enviar prévia da campanha</DialogTitle>
                 <DialogDescription>
-                  Get a copy of this campaign in your inbox before sending it for real.
+                  Envie uma cópia desta campanha para conferir como ela chega na sua caixa de entrada.
                 </DialogDescription>
               </DialogHeader>
 
               <div className="space-y-2">
-                <Label htmlFor="testEmail">Send to</Label>
-                <Select value={testEmailAddress} onValueChange={setTestEmailAddress}>
-                  <SelectTrigger id="testEmail">
-                    <SelectValue placeholder="Choose a teammate" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {projectMembers?.data.map(member => (
-                      <SelectItem key={member.userId} value={member.email}>
-                        {member.email}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Label htmlFor="testEmail">Destinatário</Label>
+                <Input
+                  id="testEmail"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="contato@maremaria.com.br"
+                  value={testEmailAddress}
+                  onChange={event => setTestEmailAddress(event.target.value)}
+                />
               </div>
 
               {/* Preview of how the email will arrive */}
               <div className="space-y-2">
-                <Label className="text-neutral-500">Will arrive as</Label>
+                <Label className="text-neutral-500">A prévia será enviada como</Label>
                 <div className="rounded-lg border border-neutral-200 bg-neutral-50 divide-y divide-neutral-200 text-sm">
                   <div className="grid grid-cols-[64px_1fr] gap-3 px-3 py-2.5">
-                    <span className="text-neutral-500">From</span>
+                    <span className="text-neutral-500">De</span>
                     <span className="text-neutral-900 truncate">{editedCampaign.from || c.from}</span>
                   </div>
                   <div className="grid grid-cols-[64px_1fr] gap-3 px-3 py-2.5">
-                    <span className="text-neutral-500">Subject</span>
+                    <span className="text-neutral-500">Assunto</span>
                     <span className="text-neutral-900 truncate">
                       <span className="font-medium">[TEST]</span> {editedCampaign.subject || c.subject}
                     </span>
@@ -927,7 +918,7 @@ export default function CampaignDetailsPage() {
               </div>
 
               <p className="text-xs text-neutral-500 leading-relaxed">
-                Variables like {'{{firstName}}'} aren{"'"}t replaced in previews. You{"'"}ll see them as written.
+                Variáveis como {'{{firstName}}'} não são substituídas na prévia e aparecerão exatamente como foram escritas.
               </p>
 
               <DialogFooter>
@@ -939,15 +930,15 @@ export default function CampaignDetailsPage() {
                     setTestEmailAddress('');
                   }}
                 >
-                  Cancel
+                  Cancelar
                 </Button>
                 <Button
                   type="button"
                   onClick={handleSendTestEmail}
-                  disabled={(dialog.type === 'testEmail' && dialog.sending) || !testEmailAddress}
+                  disabled={(dialog.type === 'testEmail' && dialog.sending) || !testEmailAddress.trim()}
                 >
                   <TestTube className="h-4 w-4" />
-                  {dialog.type === 'testEmail' && dialog.sending ? 'Sending…' : 'Send preview'}
+                  {dialog.type === 'testEmail' && dialog.sending ? 'Enviando…' : 'Enviar prévia'}
                 </Button>
               </DialogFooter>
             </DialogContent>

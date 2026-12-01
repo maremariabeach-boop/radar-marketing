@@ -54,22 +54,22 @@ interface NavSection {
 const navigation: NavSection[] = [
   {
     items: [
-      {name: 'Dashboard', href: '/', icon: LayoutDashboard},
-      {name: 'Contacts', href: '/contacts', icon: Users},
-      {name: 'Segments', href: '/segments', icon: Layers},
-      {name: 'Activity', href: '/activity', icon: Activity},
-      {name: 'Analytics', href: '/analytics', icon: BarChart3},
+      {name: 'Visão geral', href: '/', icon: LayoutDashboard},
+      {name: 'Contatos', href: '/contacts', icon: Users},
+      {name: 'Segmentos', href: '/segments', icon: Layers},
+      {name: 'Atividade', href: '/activity', icon: Activity},
+      {name: 'Análises', href: '/analytics', icon: BarChart3},
     ],
   },
   {
-    title: 'Automations',
+    title: 'Automações',
     items: [
-      {name: 'Templates', href: '/templates', icon: FileText},
-      {name: 'Workflows', href: '/workflows', icon: Workflow},
+      {name: 'Modelos', href: '/templates', icon: FileText},
+      {name: 'Fluxos', href: '/workflows', icon: Workflow},
     ],
   },
   {
-    items: [{name: 'Campaigns', href: '/campaigns', icon: Megaphone}],
+    items: [{name: 'Campanhas', href: '/campaigns', icon: Megaphone}],
   },
 ];
 
@@ -139,7 +139,7 @@ export function DashboardLayout({children}: DashboardLayoutProps) {
             <DropdownMenuItem asChild className="gap-2 px-3 py-2 cursor-pointer text-neutral-700">
               <Link href="/projects/create" onClick={() => setShowMobileMenu(false)}>
                 <Plus className="h-4 w-4" />
-                <span>Create project</span>
+                <span>Criar projeto</span>
               </Link>
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -226,7 +226,7 @@ export function DashboardLayout({children}: DashboardLayoutProps) {
             >
               {user?.email?.charAt(0).toUpperCase() ?? '?'}
             </div>
-            <span className="flex-1 text-left truncate">Account</span>
+            <span className="flex-1 text-left truncate">Conta</span>
             <ChevronDown className="h-4 w-4 text-neutral-500 transition-transform duration-200 group-data-[state=open]:rotate-180" />
           </DropdownMenuTrigger>
           <DropdownMenuContent side="top" align="start" className="w-[var(--radix-dropdown-menu-trigger-width)]">
@@ -237,7 +237,7 @@ export function DashboardLayout({children}: DashboardLayoutProps) {
             <DropdownMenuItem asChild className="gap-2 px-3 py-2 cursor-pointer text-neutral-700">
               <Link href="/account" onClick={() => setShowMobileMenu(false)}>
                 <UserCog className="h-4 w-4" />
-                <span>Account settings</span>
+                <span>Configurações da conta</span>
               </Link>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
@@ -246,7 +246,7 @@ export function DashboardLayout({children}: DashboardLayoutProps) {
               className="gap-2 px-3 py-2 cursor-pointer text-red-600 focus:text-red-600"
             >
               <LogOut className="h-4 w-4" />
-              <span>Log out</span>
+              <span>Sair</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

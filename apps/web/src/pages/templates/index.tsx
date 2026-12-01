@@ -349,23 +349,23 @@ export default function TemplatesPage() {
 
   return (
     <>
-      <NextSeo title="Templates" />
+      <NextSeo title="Modelos" />
       <DashboardLayout>
         <div className="space-y-6">
           {/* Header */}
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="flex-1 min-w-0">
-              <h1 className="text-2xl sm:text-3xl font-bold text-neutral-900">Templates</h1>
+              <h1 className="text-2xl sm:text-3xl font-bold text-neutral-900">Modelos de e-mail</h1>
               <p className="text-neutral-500 mt-2 text-sm sm:text-base">
-                Reusable emails for campaigns and workflows.{' '}
-                {data?.total ? `${data.total} total` : ''}
+                E-mails reutilizáveis em campanhas e fluxos.{' '}
+                {data?.total ? `${data.total} no total` : ''}
               </p>
             </div>
             <Button asChild className="w-full sm:w-auto">
               <Link href="/templates/create">
                 <Plus className="h-4 w-4" />
-                <span className="hidden sm:inline">Create template</span>
-                <span className="sm:hidden">Create</span>
+                <span className="hidden sm:inline">Criar modelo</span>
+                <span className="sm:hidden">Criar</span>
               </Link>
             </Button>
           </div>
@@ -383,7 +383,7 @@ export default function TemplatesPage() {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-neutral-400" />
               <Input
                 type="text"
-                placeholder="Search templates…"
+                placeholder="Buscar modelos…"
                 value={searchInput}
                 onChange={e => setSearchInput(e.target.value)}
                 className="pl-10 pr-10 h-8 text-xs"
@@ -463,13 +463,13 @@ export default function TemplatesPage() {
                     // Genuinely empty project — first-run state.
                     <EmptyState
                       icon={FileText}
-                      title="No templates yet"
-                      description="Create reusable email designs for campaigns."
+                      title="Nenhum modelo ainda"
+                      description="Crie designs de e-mail reutilizáveis para suas campanhas."
                       action={
                         <Button asChild>
                           <Link href="/templates/create">
                             <Plus className="h-4 w-4" />
-                            Create template
+                            Criar modelo
                           </Link>
                         </Button>
                       }
