@@ -17,10 +17,11 @@ import {EmailFormValidator} from '../../lib/validation';
 import {ArrowLeft, TriangleAlert} from 'lucide-react';
 import Link from 'next/link';
 import {useRouter} from 'next/router';
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {toast} from 'sonner';
 import {TemplateSchemas, detectUnsubscribeSignal} from '@plunk/shared';
 import {useActiveProject} from '../../lib/contexts/ActiveProjectProvider';
+import {getMareMariaStarterTemplate} from '../../lib/mareMariaTemplates';
 
 export default function CreateTemplatePage() {
   const router = useRouter();
@@ -34,6 +35,19 @@ export default function CreateTemplatePage() {
   const [replyTo, setReplyTo] = useState('');
   const [type, setType] = useState<'MARKETING' | 'TRANSACTIONAL' | 'HEADLESS'>('MARKETING');
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!router.isReady) return;
+    const starter = getMareMariaStarterTemplate(router.query.starter);
+    if (!starter) return;
+    setName(starter.name);
+    setDescription(starter.description);
+    setSubject(starter.subject);
+    setBody(starter.body);
+    setFrom('contato@maremaria.com.br');
+    setFromName('Maré Maria');
+    setType('HEADLESS');
+  }, [router.isReady, router.query.starter]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
