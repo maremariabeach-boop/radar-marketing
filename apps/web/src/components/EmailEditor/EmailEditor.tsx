@@ -50,12 +50,38 @@ interface EmailEditorProps {
   segmentId?: string;
 }
 
+interface ShopifyCatalogProduct {
+  id: string;
+  title: string;
+  handle: string;
+  productType: string;
+  category: string;
+  categoryPath: string;
+  imageUrl: string | null;
+  imageAlt: string;
+  url: string;
+  available: boolean;
+  priceMin: string | null;
+  priceMax: string | null;
+}
+
+const SHOPIFY_CATALOG_ENDPOINT = 'https://rfm-crm-prototype-production.up.railway.app/api/email/shopify/catalog';
+
+function escapeEmailHtml(value: string): string {
+  return value.replace(/[&<>"']/g, char => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[char] || char));
+}
+
+function formatCatalogPrice(value: string | null): string {
+  if (!value || !Number.isFinite(Number(value))) return '';
+  return new Intl.NumberFormat('pt-BR', {style: 'currency', currency: 'BRL'}).format(Number(value));
+}
+
 const commonVariables = [
-  {name: 'id', description: 'Contact ID'},
-  {name: 'email', description: 'Recipient email address'},
-  {name: 'unsubscribeUrl', description: 'Unsubscribe link'},
-  {name: 'subscribeUrl', description: 'Subscribe link'},
-  {name: 'manageUrl', description: 'Manage link'},
+  {name: 'id', description: 'ID do contato'},
+  {name: 'email', description: 'E-mail do destinatário'},
+  {name: 'unsubscribeUrl', description: 'Link de descadastro'},
+  {name: 'subscribeUrl', description: 'Link de inscrição'},
+  {name: 'manageUrl', description: 'Link para gerenciar preferências'},
 ];
 
 export function EmailEditor({value, onChange, placeholder, subject, from, replyTo, segmentId}: EmailEditorProps) {
@@ -66,6 +92,11 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
   const [htmlContent, setHtmlContent] = useState(value);
   const [showVariableDialog, setShowVariableDialog] = useState(false);
   const [showImageDialog, setShowImageDialog] = useState(false);
+  const [showShopifyProductDialog, setShowShopifyProductDialog] = useState(false);
+  const [shopifyProductSearch, setShopifyProductSearch] = useState('');
+  const [shopifyProducts, setShopifyProducts] = useState<ShopifyCatalogProduct[]>([]);
+  const [shopifyProductsLoading, setShopifyProductsLoading] = useState(false);
+  const [shopifyProductsError, setShopifyProductsError] = useState('');
   const [showModeWarningDialog, setShowModeWarningDialog] = useState(false);
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [imageUrl, setImageUrl] = useState('');
@@ -118,6 +149,39 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
   const {data: config} = useConfig();
   const canUploadImages = Boolean(config?.features.storage.s3Enabled);
 
+  useEffect(() => {
+    if (!showShopifyProductDialog) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setShopifyProductsLoading(true);
+      setShopifyProductsError('');
+      try {
+        const params = new URLSearchParams({limit: '24'});
+        if (shopifyProductSearch.trim()) params.set('q', shopifyProductSearch.trim());
+        const response = await fetch(`${SHOPIFY_CATALOG_ENDPOINT}?${params.toString()}`, {
+          method: 'GET',
+          mode: 'cors',
+          headers: {Accept: 'application/json'},
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error('Não foi possível carregar o catálogo.');
+        const payload = (await response.json()) as {products?: ShopifyCatalogProduct[]};
+        setShopifyProducts(Array.isArray(payload.products) ? payload.products : []);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setShopifyProductsError(error instanceof Error ? error.message : 'Não foi possível carregar o catálogo.');
+          setShopifyProducts([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) setShopifyProductsLoading(false);
+      }
+    }, 220);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [showShopifyProductDialog, shopifyProductSearch]);
+
   const editor = useEditor({
     immediatelyRender: false,
     extensions: [
@@ -132,7 +196,21 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
       }),
       Color,
       TextStyle,
-      Link.configure({
+      Link.extend({
+        addAttributes() {
+          return {
+            ...this.parent?.(),
+            emailButton: {
+              default: false,
+              parseHTML: element => element.classList.contains('button'),
+              renderHTML: attributes => attributes.emailButton ? {
+                class: 'button',
+                style: 'display:inline-block;padding:12px 24px;background-color:#ad3567;color:#ffffff;text-decoration:none;border-radius:6px;font-weight:600;margin:8px 0;',
+              } : {},
+            },
+          };
+        },
+      }).configure({
         openOnClick: false,
         HTMLAttributes: {
           rel: 'noopener noreferrer',
@@ -143,7 +221,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
       VariableMention,
       LogicMention,
       Placeholder.configure({
-        placeholder: placeholder || 'Your next email starts here',
+        placeholder: placeholder || 'Escreva seu próximo e-mail',
       }),
     ],
     // Only initialize with content if starting in visual mode
@@ -262,9 +340,29 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
         setShowImageDialog(false);
       } catch (error) {
         console.error('Failed to upload image:', error);
-        alert('Couldn’t upload the image. Try again.');
+          alert('Não foi possível enviar a imagem. Tente novamente.');
       }
     }
+  };
+
+  const insertShopifyProduct = (product: ShopifyCatalogProduct) => {
+    if (!editor) return;
+    const image = product.imageUrl
+      ? `<img src="${escapeEmailHtml(product.imageUrl)}" alt="${escapeEmailHtml(product.imageAlt || product.title)}" width="600" class="email-image" />`
+      : '';
+    const minPrice = formatCatalogPrice(product.priceMin);
+    const maxPrice = formatCatalogPrice(product.priceMax);
+    const price = minPrice && maxPrice && minPrice !== maxPrice ? `${minPrice} a ${maxPrice}` : minPrice;
+    const content = [
+      image ? `<p>${image}</p>` : '',
+      `<h3>${escapeEmailHtml(product.title)}</h3>`,
+      product.category ? `<p>${escapeEmailHtml(product.category)}</p>` : '',
+      price ? `<p><strong>${escapeEmailHtml(price)}</strong></p>` : '',
+      `<p><a href="${escapeEmailHtml(product.url)}" class="button">COMPRAR AGORA</a></p>`,
+    ].filter(Boolean).join('');
+    editor.chain().focus().insertContent(content).run();
+    setShowShopifyProductDialog(false);
+    setShopifyProductSearch('');
   };
 
   const replaceVariables = (text: string, contactData: Record<string, unknown>) => {
@@ -396,18 +494,18 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
         </div>
         <div className="flex items-center gap-2 flex-1 sm:flex-none">
           <Label htmlFor="preview-contact" className="text-xs text-neutral-600 whitespace-nowrap">
-            Preview as:
+            Pré-visualizar como:
           </Label>
           <Select
             value={selectedContactId || 'none'}
             onValueChange={val => setSelectedContactId(val === 'none' ? '' : val)}
           >
             <SelectTrigger id="preview-contact" className="h-8 w-full sm:w-[200px] text-xs">
-              <SelectValue placeholder="Select contact…" />
+              <SelectValue placeholder="Selecionar contato…" />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="none">
-                <span className="text-neutral-500">No preview</span>
+                <span className="text-neutral-500">Sem pré-visualização</span>
               </SelectItem>
               {contacts.map(contact => (
                 <SelectItem key={contact.id} value={contact.id}>
@@ -433,8 +531,8 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
             <p className="text-[11px] text-red-700">
               {/* Line numbers only exist in the HTML editor's gutter. */}
               {mode === 'html' && syntaxIssue.line !== undefined
-                ? `Line ${syntaxIssue.line}, column ${syntaxIssue.column} — saving will fail until this is fixed.`
-                : 'Saving will fail until this is fixed.'}
+                ? `Linha ${syntaxIssue.line}, coluna ${syntaxIssue.column} — não será possível salvar até corrigir.`
+                : 'Não será possível salvar até corrigir.'}
             </p>
           </div>
         </div>
@@ -450,7 +548,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                 {warning.message}
               </p>
             ))}
-            <p className="text-[11px] text-amber-700">This still sends. Nothing here blocks saving.</p>
+            <p className="text-[11px] text-amber-700">O envio continua disponível. Este aviso não impede o salvamento.</p>
           </div>
         </div>
       )}
@@ -462,6 +560,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
             editor={editor}
             onInsertVariable={() => setShowVariableDialog(true)}
             onInsertImage={() => setShowImageDialog(true)}
+            onInsertProduct={() => setShowShopifyProductDialog(true)}
             canUploadImages={canUploadImages}
           />
           <div className="min-h-[400px] max-h-[600px] overflow-y-auto">
@@ -472,7 +571,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
               <div className="border-t border-neutral-200 bg-neutral-100 px-4 py-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <p className="text-xs font-medium text-neutral-600">Preview</p>
+                    <p className="text-xs font-medium text-neutral-600">Pré-visualização</p>
                     <span className="text-xs text-neutral-500">
                       ({previewDevice === 'mobile' ? '375px' : previewDevice === 'tablet' ? '768px' : '1200px'})
                     </span>
@@ -484,7 +583,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                       size="sm"
                       onClick={() => setPreviewDevice('mobile')}
                       className="h-7 w-7 p-0"
-                      title="Mobile (375px)"
+                      title="Celular (375px)"
                     >
                       <Smartphone className="h-3.5 w-3.5" />
                     </Button>
@@ -504,7 +603,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                       size="sm"
                       onClick={() => setPreviewDevice('desktop')}
                       className="h-7 w-7 p-0"
-                      title="Desktop (1200px)"
+                      title="Computador (1200px)"
                     >
                       <Monitor className="h-3.5 w-3.5" />
                     </Button>
@@ -526,7 +625,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                         {subject && (
                           <div className="flex items-start justify-between">
                             <div className="flex-1">
-                              <p className="text-xs text-neutral-500 uppercase tracking-wide font-medium">Subject</p>
+                              <p className="text-xs text-neutral-500 uppercase tracking-wide font-medium">Assunto</p>
                               <p className="text-base font-semibold text-neutral-900 mt-1">{getPreviewSubject()}</p>
                             </div>
                           </div>
@@ -535,13 +634,13 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                           <div className="flex gap-6 pt-2 border-t border-neutral-200">
                             {from && (
                               <div>
-                                <p className="text-xs text-neutral-500">From</p>
+                                <p className="text-xs text-neutral-500">De</p>
                                 <p className="text-sm text-neutral-900 mt-0.5">{from}</p>
                               </div>
                             )}
                             {replyTo && (
                               <div>
-                                <p className="text-xs text-neutral-500">Reply-To</p>
+                                <p className="text-xs text-neutral-500">Responder para</p>
                                 <p className="text-sm text-neutral-900 mt-0.5">{replyTo}</p>
                               </div>
                             )}
@@ -556,7 +655,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                         minHeight: '400px',
                         height: '100%',
                       }}
-                      title="Email preview"
+                      title="Pré-visualização do e-mail"
                     />
                   </div>
                 </div>
@@ -570,7 +669,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
             <HtmlEditor
               value={htmlContent}
               onChange={handleHtmlChange}
-              placeholder={placeholder || 'Your next email starts here'}
+              placeholder={placeholder || 'Escreva seu próximo e-mail'}
             />
           </div>
           {selectedContactId && (
@@ -578,7 +677,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
               <div className="border-t border-neutral-200 bg-neutral-100 px-4 py-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <p className="text-xs font-medium text-neutral-600">Preview</p>
+                    <p className="text-xs font-medium text-neutral-600">Pré-visualização</p>
                     <span className="text-xs text-neutral-500">
                       ({previewDevice === 'mobile' ? '375px' : previewDevice === 'tablet' ? '768px' : '1200px'})
                     </span>
@@ -590,7 +689,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                       size="sm"
                       onClick={() => setPreviewDevice('mobile')}
                       className="h-7 w-7 p-0"
-                      title="Mobile (375px)"
+                      title="Celular (375px)"
                     >
                       <Smartphone className="h-3.5 w-3.5" />
                     </Button>
@@ -610,7 +709,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                       size="sm"
                       onClick={() => setPreviewDevice('desktop')}
                       className="h-7 w-7 p-0"
-                      title="Desktop (1200px)"
+                      title="Computador (1200px)"
                     >
                       <Monitor className="h-3.5 w-3.5" />
                     </Button>
@@ -632,7 +731,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                         {subject && (
                           <div className="flex items-start justify-between">
                             <div className="flex-1">
-                              <p className="text-xs text-neutral-500 uppercase tracking-wide font-medium">Subject</p>
+                              <p className="text-xs text-neutral-500 uppercase tracking-wide font-medium">Assunto</p>
                               <p className="text-base font-semibold text-neutral-900 mt-1">{getPreviewSubject()}</p>
                             </div>
                           </div>
@@ -641,13 +740,13 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                           <div className="flex gap-6 pt-2 border-t border-neutral-200">
                             {from && (
                               <div>
-                                <p className="text-xs text-neutral-500">From</p>
+                                <p className="text-xs text-neutral-500">De</p>
                                 <p className="text-sm text-neutral-900 mt-0.5">{from}</p>
                               </div>
                             )}
                             {replyTo && (
                               <div>
-                                <p className="text-xs text-neutral-500">Reply-To</p>
+                                <p className="text-xs text-neutral-500">Responder para</p>
                                 <p className="text-sm text-neutral-900 mt-0.5">{replyTo}</p>
                               </div>
                             )}
@@ -662,7 +761,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                         minHeight: '400px',
                         height: '100%',
                       }}
-                      title="Email preview"
+                      title="Pré-visualização do e-mail"
                     />
                   </div>
                 </div>
@@ -676,11 +775,11 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
       <Dialog open={showVariableDialog} onOpenChange={setShowVariableDialog}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Insert variable</DialogTitle>
+            <DialogTitle>Inserir variável</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <div>
-              <Label className="text-sm font-medium mb-2 block">Common variables</Label>
+              <Label className="text-sm font-medium mb-2 block">Variáveis comuns</Label>
               <div className="grid grid-cols-2 gap-2">
                 {commonVariables.map(v => (
                   <Button
@@ -699,7 +798,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
 
             {availableFields.length > 0 && (
               <div>
-                <Label className="text-sm font-medium mb-2 block">Contact fields</Label>
+                <Label className="text-sm font-medium mb-2 block">Campos do contato</Label>
                 <div className="grid grid-cols-2 gap-2 max-h-48 overflow-y-auto">
                   {availableFields
                     .filter(field => !commonVariables.some(v => v.name === field))
@@ -720,14 +819,14 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
             )}
             <div>
               <Label htmlFor="custom-var" className="text-sm font-medium mb-2 block">
-                Custom variable
+                Variável personalizada
               </Label>
               <div className="space-y-2">
                 <Input
                   id="custom-var"
                   value={customVariable}
                   onChange={e => setCustomVariable(e.target.value)}
-                  placeholder="Variable name (e.g., firstName)"
+                  placeholder="Nome da variável (ex.: firstName)"
                   onKeyDown={e => {
                     if (e.key === 'Enter' && customVariable) {
                       insertVariable(customVariable, true);
@@ -738,7 +837,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                   id="default-value"
                   value={defaultValue}
                   onChange={e => setDefaultValue(e.target.value)}
-                  placeholder="Default value (optional, e.g., Friend)"
+                  placeholder="Valor padrão (opcional, ex.: Amiga)"
                   onKeyDown={e => {
                     if (e.key === 'Enter' && customVariable) {
                       insertVariable(customVariable, true);
@@ -751,13 +850,13 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                   disabled={!customVariable}
                   className="w-full"
                 >
-                  Insert variable
+                  Inserir variável
                 </Button>
               </div>
               <p className="text-xs text-neutral-500 mt-2">
-                Variables are replaced with actual values when sent. Use{' '}
+                As variáveis são substituídas pelos valores reais no envio. Use{' '}
                 <code className="text-xs bg-neutral-100 px-1 rounded">{'{{name ?? default}}'}</code> syntax for fallback
-                values.
+                como valor alternativo.
               </p>
             </div>
           </div>
@@ -776,25 +875,25 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
       >
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
-            <DialogTitle>Switching to visual mode will change your HTML</DialogTitle>
+            <DialogTitle>O modo visual pode alterar seu HTML</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <div className="bg-amber-50 border border-amber-200 rounded-lg p-3">
-              <p className="text-sm text-amber-800 font-medium">The visual editor may strip or rewrite:</p>
+              <p className="text-sm text-amber-800 font-medium">O editor visual pode remover ou reescrever:</p>
               <ul className="text-sm text-amber-700 mt-2 ml-4 list-disc space-y-1">
-                <li>Custom HTML elements and attributes</li>
-                <li>Inline styles and CSS classes</li>
-                <li>Complex table structures</li>
-                <li>Custom formatting or layout</li>
+                <li>Elementos e atributos HTML personalizados</li>
+                <li>Estilos em linha e classes CSS</li>
+                <li>Estruturas de tabela complexas</li>
+                <li>Formatação ou layout personalizado</li>
               </ul>
             </div>
 
             <div className="flex gap-2 justify-end">
               <Button type="button" variant="outline" onClick={stayInHtmlMode}>
-                Stay in HTML mode
+                Continuar no modo HTML
               </Button>
               <Button type="button" variant="destructive" onClick={switchToVisualMode}>
-                Switch anyway
+                Mudar mesmo assim
               </Button>
             </div>
           </div>
@@ -805,12 +904,12 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
       <Dialog open={showImageDialog} onOpenChange={setShowImageDialog}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Insert image</DialogTitle>
+            <DialogTitle>Inserir imagem</DialogTitle>
           </DialogHeader>
           <div className="space-y-4">
             <div>
               <Label htmlFor="image-url" className="text-sm font-medium mb-2 block">
-                Image URL
+                URL da imagem
               </Label>
               <Input
                 id="image-url"
@@ -828,7 +927,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                     <span className="w-full border-t border-neutral-200" />
                   </div>
                   <div className="relative flex justify-center text-xs uppercase">
-                    <span className="bg-white px-2 text-neutral-500">Or upload</span>
+                    <span className="bg-white px-2 text-neutral-500">Ou envie um arquivo</span>
                   </div>
                 </div>
 
@@ -853,7 +952,7 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
                     className="w-full"
                   >
                     <Upload className="h-4 w-4 mr-2" />
-                    Choose file
+                    Escolher arquivo
                   </Button>
                   {imageFile && (
                     <div className="mt-2 flex items-center justify-between p-2 bg-neutral-50 rounded border border-neutral-200">
@@ -869,11 +968,58 @@ export function EmailEditor({value, onChange, placeholder, subject, from, replyT
 
             <div className="flex gap-2 justify-end">
               <Button type="button" variant="outline" onClick={() => setShowImageDialog(false)}>
-                Cancel
+                Cancelar
               </Button>
               <Button type="button" onClick={handleImageUpload} disabled={!imageUrl && !imageFile}>
-                Insert
+                Inserir
               </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Shopify retail product picker */}
+      <Dialog open={showShopifyProductDialog} onOpenChange={setShowShopifyProductDialog}>
+        <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Inserir produto da loja varejo</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-4">
+            <Input
+              value={shopifyProductSearch}
+              onChange={event => setShopifyProductSearch(event.target.value)}
+              placeholder="Buscar por produto ou categoria"
+              aria-label="Buscar produto Shopify"
+            />
+            {shopifyProductsError && <p role="alert" className="text-sm text-red-700">{shopifyProductsError}</p>}
+            {shopifyProductsLoading && <p className="text-sm text-neutral-500">Carregando produtos…</p>}
+            {!shopifyProductsLoading && !shopifyProductsError && shopifyProducts.length === 0 && (
+              <p className="text-sm text-neutral-500">Nenhum produto encontrado.</p>
+            )}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {shopifyProducts.map(product => (
+                <button
+                  key={product.id}
+                  type="button"
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => insertShopifyProduct(product)}
+                  className="flex gap-3 rounded-lg border border-neutral-200 p-3 text-left transition hover:border-pink-400 hover:bg-pink-50/40"
+                >
+                  {product.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={product.imageUrl} alt="" className="h-20 w-16 rounded object-cover" />
+                  ) : <span className="h-20 w-16 rounded bg-neutral-100" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="block line-clamp-2 text-sm font-medium text-neutral-900">{product.title}</span>
+                    <span className="mt-1 block text-xs text-neutral-500">{product.category || product.productType || 'Moda fitness'}</span>
+                    <span className="mt-2 block text-sm font-semibold text-neutral-800">
+                      {product.priceMin ? formatCatalogPrice(product.priceMin) : 'Ver no site'}
+                      {product.priceMax && product.priceMax !== product.priceMin ? ` – ${formatCatalogPrice(product.priceMax)}` : ''}
+                    </span>
+                    {!product.available && <span className="mt-1 block text-xs text-amber-700">Sem estoque disponível</span>}
+                  </span>
+                </button>
+              ))}
             </div>
           </div>
         </DialogContent>

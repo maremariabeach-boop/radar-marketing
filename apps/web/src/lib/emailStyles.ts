@@ -21,6 +21,7 @@ export const detectCustomHtmlPatterns = (html: string): boolean => {
       'prose',
       'variable-',
       'email-image',
+      'button',
       'ProseMirror',
       'resizable-image',
       'selected',
@@ -92,6 +93,16 @@ export const wrapEmailWithStyles = (htmlBody: string): string => {
       color: #3b82f6;
       text-decoration: underline;
       font-weight: 500;
+    }
+    .prose a.button {
+      display: inline-block;
+      padding: 12px 24px;
+      background-color: #ad3567;
+      color: #ffffff;
+      text-decoration: none;
+      border-radius: 6px;
+      font-weight: 600;
+      margin: 8px 0;
     }
     .prose strong {
       color: #111827;
