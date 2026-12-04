@@ -53,11 +53,11 @@ model Project {
   // Card verification: the onboarding charge is customer-initiated and on-session, which
   // proves nothing about whether the card accepts the merchant-initiated renewal a month
   // later. A second, off-session charge tests that directly. See CardVerificationService.
-  cardVerification       CardVerificationStatus?
-  cardVerificationIntent String? // PaymentIntent of the last attempt, for support/debugging
-  cardVerificationAt     DateTime? // When the current status was set; drives the reconciliation sweep
-  cardVerificationSession String? // Checkout session, so a retry reuses the same Stripe idempotency key
-  cardVerificationAttempts Int @default(0) // Sweep retries spent; bounds them and marks escalation
+  cardVerification         CardVerificationStatus?
+  cardVerificationIntent   String? // PaymentIntent of the last attempt, for support/debugging
+  cardVerificationAt       DateTime? // When the current status was set; drives the reconciliation sweep
+  cardVerificationSession  String? // Checkout session, so a retry reuses the same Stripe idempotency key
+  cardVerificationAttempts Int                     @default(0) // Sweep retries spent; bounds them and marks escalation
 
   // Billing Limits (per calendar month, null = unlimited)
   billingLimitWorkflows     Int? // Max workflow emails per month
@@ -82,6 +82,10 @@ model Project {
   events      Event[]
   domains     Domain[]
   apiRequests ApiRequest[]
+
+  reputationControl      ProjectReputationControl?
+  reputationCampaignRuns ReputationCampaignRun[]
+  reputationReservations ReputationReservation[]
 
   idempotencyKeys IdempotencyKey[]
 
@@ -328,15 +332,15 @@ model Campaign {
   scheduledFor DateTime?
 
   // Stats (computed)
-  totalRecipients Int @default(0)
-  sentCount       Int @default(0)
-  deliveredCount  Int @default(0)
-  openedCount     Int @default(0)
-  clickedCount    Int @default(0)
-  bouncedCount    Int @default(0)
+  totalRecipients   Int @default(0)
+  sentCount         Int @default(0)
+  deliveredCount    Int @default(0)
+  openedCount       Int @default(0)
+  clickedCount      Int @default(0)
+  bouncedCount      Int @default(0)
   // Recipients who reported this campaign as spam. Traced to the exact email by
   // the SES complaint webhook, which stamps Email.complainedAt.
-  complainedCount Int @default(0)
+  complainedCount   Int @default(0)
   // Recipients who opted out from this campaign's mail. Counts deliberate
   // unsubscribes only; bounce- and complaint-driven suppression is reported by
   // bouncedCount and complainedCount, and would otherwise be counted twice.
@@ -352,7 +356,8 @@ model Campaign {
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
   projectId String
 
-  emails Email[]
+  emails        Email[]
+  reputationRun ReputationCampaignRun?
 
   // Timestamps
   sentAt    DateTime?
@@ -621,7 +626,8 @@ model Email {
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
   projectId String
 
-  events Event[]
+  events                Event[]
+  reputationReservation ReputationReservation?
 
   // Timestamps
   createdAt DateTime @default(now())
@@ -641,6 +647,76 @@ model Email {
   @@index([contactId, bouncedAt]) // For email activity segment queries
   @@index([contactId, complainedAt]) // For email activity segment queries
   @@map("emails")
+}
+
+// ============================================
+// REPUTATION CONTROL (Commercial send warming)
+// ============================================
+
+model ProjectReputationControl {
+  id String @id @default(cuid())
+
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId String  @unique
+
+  enabled              Boolean   @default(true)
+  dailyLimit           Int       @default(500)
+  batchSize            Int       @default(100)
+  batchIntervalMinutes Int       @default(60)
+  automaticIncrease    Boolean   @default(false)
+  paused               Boolean   @default(false)
+  pauseReason          String?   @db.Text
+  pausedAt             DateTime?
+  nextBatchAt          DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("project_reputation_controls")
+}
+
+model ReputationCampaignRun {
+  id String @id @default(cuid())
+
+  campaign   Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  campaignId String   @unique
+  project    Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId  String
+
+  totalRecipients     Int
+  remainingRecipients Int
+  cancelledRecipients Int     @default(0)
+  active              Boolean @default(true)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([projectId, active, createdAt])
+  @@map("reputation_campaign_runs")
+}
+
+model ReputationReservation {
+  id String @id @default(cuid())
+
+  email      Email   @relation(fields: [emailId], references: [id], onDelete: Cascade)
+  emailId    String  @unique
+  campaignId String?
+  project    Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  projectId  String
+
+  status     ReputationReservationStatus @default(RESERVED)
+  reservedAt DateTime                    @default(now())
+  acceptedAt DateTime?
+  snsEventAt DateTime?
+  batchId    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([projectId, status, reservedAt])
+  @@index([projectId, acceptedAt])
+  @@index([projectId, campaignId])
+  @@map("reputation_reservations")
 }
 
 // ============================================
@@ -874,4 +950,11 @@ enum EmailStatus {
   BOUNCED // Bounced (hard or soft)
   COMPLAINED // Marked as spam
   FAILED // Failed to send
+}
+
+enum ReputationReservationStatus {
+  RESERVED // Capacity held while SES request is in flight
+  ACCEPTED // SES accepted the email
+  UNKNOWN // Provider outcome could not be confirmed; retain capacity conservatively
+  RELEASED // The email was stopped before dispatch
 }

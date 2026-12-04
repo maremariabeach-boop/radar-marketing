@@ -36,6 +36,10 @@ describe('classifyEmail', () => {
     expect(classifyEmail({sourceType: EmailSourceType.TRANSACTIONAL})).toBe('transactional');
   });
 
+  it('keeps an explicit marketing template commercial when sent through the transactional API', () => {
+    expect(classifyEmail({sourceType: EmailSourceType.TRANSACTIONAL, templateType: 'MARKETING'})).toBe('marketing');
+  });
+
   it('classifies HEADLESS template or campaign as headless, regardless of source', () => {
     expect(classifyEmail({sourceType: EmailSourceType.CAMPAIGN, campaignType: 'HEADLESS'})).toBe('headless');
     expect(classifyEmail({sourceType: EmailSourceType.WORKFLOW, templateType: 'HEADLESS'})).toBe('headless');

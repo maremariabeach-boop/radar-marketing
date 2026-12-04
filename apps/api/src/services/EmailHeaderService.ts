@@ -29,10 +29,10 @@ export type EmailClass = 'marketing' | 'transactional' | 'headless';
 
 /**
  * Classify an outbound email from its source type and (optional) template/campaign
- * type. HEADLESS wins outright (the sender fully controls the output), then
- * TRANSACTIONAL source; everything else is bulk marketing. Transactional campaigns
- * and transactional templates already resolve to a TRANSACTIONAL `sourceType`
- * upstream, so `sourceType` is the sole signal for the transactional case here.
+ * type. HEADLESS wins outright (the sender fully controls the output). An explicit
+ * MARKETING template remains commercial even when sent through the transactional
+ * API; otherwise a caller could bypass the project-wide commercial send guard.
+ * True transactional source emails and templates stay separate from warming.
  */
 export function classifyEmail(params: {
   sourceType: EmailSourceType;
@@ -41,6 +41,9 @@ export function classifyEmail(params: {
 }): EmailClass {
   if (params.templateType === 'HEADLESS' || params.campaignType === 'HEADLESS') {
     return 'headless';
+  }
+  if (params.templateType === 'MARKETING' || params.campaignType === 'MARKETING') {
+    return 'marketing';
   }
   if (params.sourceType === EmailSourceType.TRANSACTIONAL) {
     return 'transactional';

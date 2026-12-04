@@ -329,9 +329,13 @@ export class QueueService {
   /**
    * Add campaign batch to queue for processing
    */
-  public static async queueCampaignBatch(data: CampaignBatchJobData): Promise<Job<CampaignBatchJobData>> {
+  public static async queueCampaignBatch(
+    data: CampaignBatchJobData,
+    delay?: number,
+  ): Promise<Job<CampaignBatchJobData>> {
     return campaignQueue.add('process-batch', data, {
       jobId: `campaign-${data.campaignId}-batch-${data.batchNumber}`,
+      delay,
     });
   }
 

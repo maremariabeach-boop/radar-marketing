@@ -1,0 +1,714 @@
+import {
+  CampaignStatus,
+  EmailStatus,
+  ReputationReservationStatus,
+  TemplateType,
+  type Prisma,
+} from '@plunk/db';
+
+import {prisma} from '../database/prisma.js';
+import {HttpException} from '../exceptions/index.js';
+
+const WINDOW_24_HOURS_MS = 24 * 60 * 60 * 1000;
+const WINDOW_7_DAYS_MS = 7 * WINDOW_24_HOURS_MS;
+const SES_EVENT_GRACE_MS = 15 * 60 * 1000;
+
+export const DEFAULT_REPUTATION_SETTINGS = {
+  dailyLimit: 500,
+  batchSize: 100,
+  batchIntervalMinutes: 60,
+  automaticIncrease: false,
+} as const;
+
+type Transaction = Prisma.TransactionClient;
+
+type Usage = {
+  accepted: number;
+  reserved: number;
+  unknown: number;
+  campaignReserved: number;
+};
+
+export interface ReputationControlStatus {
+  configured: boolean;
+  enabled: boolean;
+  paused: boolean;
+  pauseReason: string | null;
+  pausedAt: Date | null;
+  dailyLimit: number;
+  remainingCapacity: number;
+  batchSize: number;
+  batchIntervalMinutes: number;
+  automaticIncrease: boolean;
+  acceptedLast24Hours: number;
+  reservedInProgress: number;
+  unknownOutcomes: number;
+  campaignAudienceReserved: number;
+  hardBounces24Hours: number;
+  hardBounces7Days: number;
+  complaints24Hours: number;
+  complaints7Days: number;
+  bounceRate24Hours: number;
+  missingSesEvents: number;
+  pendingEmails: number;
+  failedBeforeDispatch: number;
+  nextBatchAt: Date | null;
+  deliveredLast24Hours: number;
+  opensLast24Hours: number;
+  clicksLast24Hours: number;
+  softBounces24Hours: number;
+  unsubscribes24Hours: number;
+  selectedRecipients24Hours: number;
+  cancelledBeforeDispatch24Hours: number;
+  dailyHistory: Array<{date: Date; accepted: number}>;
+  warning: string | null;
+}
+
+/**
+ * Persistent, project-wide controls at the final send boundary. PostgreSQL row
+ * locks serialize reservations across workers, campaigns, workflows and API sends.
+ */
+export class ReputationControlService {
+  private static async lockProject(tx: Transaction, projectId: string): Promise<boolean> {
+    const rows = await tx.$queryRaw<Array<{id: string}>>`
+      SELECT "id"
+      FROM "project_reputation_controls"
+      WHERE "projectId" = ${projectId}
+      FOR UPDATE
+    `;
+
+    return rows.length > 0;
+  }
+
+  private static async readUsage(tx: Transaction, projectId: string, now: Date): Promise<Usage> {
+    const cutoff = new Date(now.getTime() - WINDOW_24_HOURS_MS);
+    const [accepted, reserved, unknown, campaign] = await Promise.all([
+      tx.reputationReservation.count({
+        where: {
+          projectId,
+          status: ReputationReservationStatus.ACCEPTED,
+          acceptedAt: {gte: cutoff},
+        },
+      }),
+      tx.reputationReservation.count({
+        where: {projectId, status: ReputationReservationStatus.RESERVED},
+      }),
+      tx.reputationReservation.count({
+        where: {
+          projectId,
+          status: ReputationReservationStatus.UNKNOWN,
+          reservedAt: {gte: cutoff},
+        },
+      }),
+      tx.reputationCampaignRun.aggregate({
+        where: {projectId, active: true, remainingRecipients: {gt: 0}},
+        _sum: {remainingRecipients: true},
+      }),
+    ]);
+
+    return {
+      accepted,
+      reserved,
+      unknown,
+      campaignReserved: campaign._sum.remainingRecipients || 0,
+    };
+  }
+
+  private static usageTotal(usage: Usage): number {
+    return usage.accepted + usage.reserved + usage.unknown + usage.campaignReserved;
+  }
+
+  public static async getSettings(projectId: string) {
+    return prisma.projectReputationControl.findUnique({where: {projectId}});
+  }
+
+  /** Create/adjust settings; enabled is one-way so the panel cannot bypass the guard. */
+  public static async configure(projectId: string, params: {dailyLimit?: number; paused?: boolean}) {
+    if (
+      params.dailyLimit !== undefined &&
+      (!Number.isInteger(params.dailyLimit) || params.dailyLimit < 1 || params.dailyLimit > 2_147_483_647)
+    ) {
+      throw new HttpException(400, 'O limite diário deve caber em um inteiro positivo do banco de dados.');
+    }
+
+    return prisma.$transaction(async tx => {
+      const existing = await tx.projectReputationControl.findUnique({where: {projectId}});
+      const data = {
+        ...(params.dailyLimit === undefined ? {} : {dailyLimit: params.dailyLimit}),
+        ...(params.paused === undefined
+          ? {}
+          : {
+              paused: params.paused,
+              pausedAt: params.paused ? new Date() : null,
+              pauseReason: params.paused ? 'Pausado pela equipe.' : null,
+            }),
+      };
+
+      if (!existing) {
+        return tx.projectReputationControl.create({
+          data: {
+            projectId,
+            ...DEFAULT_REPUTATION_SETTINGS,
+            ...data,
+            enabled: true,
+          },
+        });
+      }
+
+      return tx.projectReputationControl.update({where: {projectId}, data});
+    });
+  }
+
+  public static async getStatus(projectId: string): Promise<ReputationControlStatus> {
+    const now = new Date();
+    const cutoff24h = new Date(now.getTime() - WINDOW_24_HOURS_MS);
+    const cutoff7d = new Date(now.getTime() - WINDOW_7_DAYS_MS);
+    const control = await prisma.projectReputationControl.findUnique({where: {projectId}});
+    const [acceptedLast24Hours, reservedInProgress, unknownOutcomes, campaign, hardBounces24Rows, hardBounces7Rows,
+      hardBouncesForRateRows, complaints24Hours, complaints7Days, pendingEmails, failedBeforeDispatch, missingSesEvents,
+      dailyHistory] =
+      await Promise.all([
+        prisma.reputationReservation.count({
+          where: {projectId, status: ReputationReservationStatus.ACCEPTED, acceptedAt: {gte: cutoff24h}},
+        }),
+        prisma.reputationReservation.count({where: {projectId, status: ReputationReservationStatus.RESERVED}}),
+        prisma.reputationReservation.count({
+          where: {projectId, status: ReputationReservationStatus.UNKNOWN, reservedAt: {gte: cutoff24h}},
+        }),
+        prisma.reputationCampaignRun.aggregate({
+          where: {projectId, active: true, remainingRecipients: {gt: 0}},
+          _sum: {remainingRecipients: true},
+        }),
+        prisma.$queryRaw<Array<{count: bigint}>>`
+          SELECT COUNT(DISTINCT e."id")::bigint AS count
+          FROM "emails" e
+          WHERE e."projectId" = ${projectId}
+            AND e."bouncedAt" >= ${cutoff24h}
+            AND EXISTS (
+              SELECT 1 FROM "events" ev
+              WHERE ev."projectId" = e."projectId"
+                AND ev."name" = 'email.bounce'
+                AND ev."emailId" = e."id"
+                AND ev."data"->>'bounceType' = 'Permanent'
+            )
+        `,
+        prisma.$queryRaw<Array<{count: bigint}>>`
+          SELECT COUNT(DISTINCT e."id")::bigint AS count
+          FROM "emails" e
+          WHERE e."projectId" = ${projectId}
+            AND e."bouncedAt" >= ${cutoff7d}
+            AND EXISTS (
+              SELECT 1 FROM "events" ev
+              WHERE ev."projectId" = e."projectId"
+                AND ev."name" = 'email.bounce'
+                AND ev."emailId" = e."id"
+                AND ev."data"->>'bounceType' = 'Permanent'
+            )
+        `,
+        prisma.$queryRaw<Array<{count: bigint}>>`
+          SELECT COUNT(DISTINCT e."id")::bigint AS count
+          FROM "emails" e
+          INNER JOIN "reputation_reservations" r ON r."emailId" = e."id"
+          WHERE e."projectId" = ${projectId}
+            AND e."bouncedAt" >= ${cutoff24h}
+            AND r."status" = 'ACCEPTED'
+            AND r."acceptedAt" >= ${cutoff24h}
+            AND EXISTS (
+              SELECT 1 FROM "events" ev
+              WHERE ev."projectId" = e."projectId"
+                AND ev."name" = 'email.bounce'
+                AND ev."emailId" = e."id"
+                AND ev."data"->>'bounceType' = 'Permanent'
+            )
+        `,
+        prisma.email.count({where: {projectId, complainedAt: {gte: cutoff24h}}}),
+        prisma.email.count({where: {projectId, complainedAt: {gte: cutoff7d}}}),
+        prisma.email.count({where: {projectId, status: EmailStatus.PENDING, createdAt: {gte: cutoff24h}}}),
+        prisma.email.count({
+          where: {
+            projectId,
+            status: EmailStatus.FAILED,
+            sentAt: null,
+            createdAt: {gte: cutoff24h},
+            reputationReservation: {is: null},
+          },
+        }),
+        control?.enabled
+          ? prisma.reputationReservation.count({
+              where: {
+                projectId,
+                status: ReputationReservationStatus.ACCEPTED,
+                acceptedAt: {lte: new Date(now.getTime() - SES_EVENT_GRACE_MS)},
+                snsEventAt: null,
+              },
+            })
+          : Promise.resolve(0),
+        control?.enabled
+          ? prisma.$queryRaw<Array<{date: Date; accepted: bigint}>>`
+              SELECT date_trunc('day', "acceptedAt") AS date, COUNT(*)::bigint AS accepted
+              FROM "reputation_reservations"
+              WHERE "projectId" = ${projectId}
+                AND "status" = 'ACCEPTED'
+                AND "acceptedAt" >= ${cutoff7d}
+              GROUP BY date_trunc('day', "acceptedAt")
+              ORDER BY date_trunc('day', "acceptedAt")
+            `
+          : Promise.resolve([]),
+      ]);
+
+    const hardBounces24Hours = Number(hardBounces24Rows[0]?.count ?? 0);
+    const hardBounces7Days = Number(hardBounces7Rows[0]?.count ?? 0);
+    const hardBouncesForRate = Number(hardBouncesForRateRows[0]?.count ?? 0);
+
+    const [selected, cancelledRuns, releasedReservations, deliveredLast24Hours, opensLast24Hours, clicksLast24Hours,
+      softBounceRows, unsubscribeRows] = await Promise.all([
+      prisma.reputationCampaignRun.aggregate({
+        where: {projectId, createdAt: {gte: cutoff24h}},
+        _sum: {totalRecipients: true},
+      }),
+      prisma.reputationCampaignRun.aggregate({
+        where: {projectId, createdAt: {gte: cutoff24h}},
+        _sum: {cancelledRecipients: true},
+      }),
+      prisma.reputationReservation.count({
+        where: {projectId, status: ReputationReservationStatus.RELEASED, reservedAt: {gte: cutoff24h}},
+      }),
+      prisma.email.count({where: {projectId, deliveredAt: {gte: cutoff24h}}}),
+      prisma.email.count({where: {projectId, openedAt: {gte: cutoff24h}}}),
+      prisma.email.count({where: {projectId, clickedAt: {gte: cutoff24h}}}),
+      prisma.$queryRaw<Array<{count: bigint}>>`
+        SELECT COUNT(DISTINCT "emailId")::bigint AS count
+        FROM "events"
+        WHERE "projectId" = ${projectId}
+          AND "name" = 'email.bounce'
+          AND "createdAt" >= ${cutoff24h}
+          AND "data"->>'transientBounce' = 'true'
+      `,
+      prisma.event.count({where: {projectId, name: 'contact.unsubscribed', createdAt: {gte: cutoff24h}}}),
+    ]);
+
+    const settings = {
+      configured: Boolean(control),
+      enabled: control?.enabled ?? false,
+      paused: control?.paused ?? false,
+      pauseReason: control?.pauseReason ?? null,
+      pausedAt: control?.pausedAt ?? null,
+      dailyLimit: control?.dailyLimit ?? DEFAULT_REPUTATION_SETTINGS.dailyLimit,
+      batchSize: control?.batchSize ?? DEFAULT_REPUTATION_SETTINGS.batchSize,
+      batchIntervalMinutes: control?.batchIntervalMinutes ?? DEFAULT_REPUTATION_SETTINGS.batchIntervalMinutes,
+      automaticIncrease: control?.automaticIncrease ?? DEFAULT_REPUTATION_SETTINGS.automaticIncrease,
+      nextBatchAt: control?.nextBatchAt ?? null,
+    };
+    const campaignAudienceReserved = campaign._sum.remainingRecipients || 0;
+    const totalUsage = acceptedLast24Hours + reservedInProgress + unknownOutcomes + campaignAudienceReserved;
+    const bounceRate24Hours = acceptedLast24Hours > 0 ? (hardBouncesForRate / acceptedLast24Hours) * 100 : 0;
+
+    let warning: string | null = null;
+    if (missingSesEvents > 0) {
+      warning = 'Há envios aceitos sem evento SES recebido após 15 minutos.';
+    } else if (complaints24Hours > 0) {
+      warning = 'Uma reclamação recente exige revisão antes de novos lotes.';
+    } else if (hardBounces24Hours >= 2) {
+      warning = 'Dois ou mais hard bounces em 24 horas exigem revisão.';
+    } else if (hardBounces24Hours > 0) {
+      warning = 'Hard bounce recente: reavalie os contatos antes do próximo lote.';
+    } else if (acceptedLast24Hours > 0 && bounceRate24Hours > 0.2) {
+      warning = 'A taxa de hard bounce ultrapassou 0,2% nas últimas 24 horas.';
+    }
+
+    return {
+      ...settings,
+      remainingCapacity: Math.max(0, settings.dailyLimit - totalUsage),
+      acceptedLast24Hours,
+      selectedRecipients24Hours: selected._sum.totalRecipients || 0,
+      cancelledBeforeDispatch24Hours: (cancelledRuns._sum.cancelledRecipients || 0) + releasedReservations,
+      deliveredLast24Hours,
+      opensLast24Hours,
+      clicksLast24Hours,
+      softBounces24Hours: Number(softBounceRows[0]?.count || 0),
+      unsubscribes24Hours: unsubscribeRows,
+      reservedInProgress,
+      unknownOutcomes,
+      campaignAudienceReserved,
+      hardBounces24Hours,
+      hardBounces7Days,
+      complaints24Hours,
+      complaints7Days,
+      bounceRate24Hours,
+      missingSesEvents,
+      pendingEmails,
+      failedBeforeDispatch,
+      dailyHistory: dailyHistory.map(item => ({date: item.date, accepted: Number(item.accepted)})),
+      warning,
+    };
+  }
+
+  /** Reserve a full, deliberately selected campaign audience before it enters the queue. */
+  public static async reserveCampaign(projectId: string, campaignId: string, recipientCount: number): Promise<boolean> {
+    return prisma.$transaction(async tx => {
+      if (!(await this.lockProject(tx, projectId))) return false;
+
+      const control = await tx.projectReputationControl.findUnique({where: {projectId}});
+      if (!control?.enabled) return false;
+      const project = await tx.project.findUnique({where: {id: projectId}, select: {disabled: true}});
+      if (!project || project.disabled) {
+        throw new HttpException(423, 'O projeto está desativado e não pode iniciar uma campanha comercial.');
+      }
+
+      const previous = await tx.reputationCampaignRun.findUnique({where: {campaignId}});
+      const campaign = await tx.campaign.findUnique({where: {id: campaignId}, select: {status: true}});
+      if (previous?.active) return true;
+      if (previous && campaign?.status !== CampaignStatus.DRAFT && campaign?.status !== CampaignStatus.SCHEDULED) return true;
+      if (control.paused) {
+        throw new HttpException(423, control.pauseReason || 'O envio comercial está pausado no Controle de Reputação.');
+      }
+      if (recipientCount > control.dailyLimit) {
+        throw new HttpException(
+          429,
+          `A audiência tem ${recipientCount} contatos, acima do limite diário de ${control.dailyLimit}. Selecione um público menor.`,
+        );
+      }
+
+      const usage = await this.readUsage(tx, projectId, new Date());
+      const available = Math.max(0, control.dailyLimit - this.usageTotal(usage));
+      if (recipientCount > available) {
+        throw new HttpException(
+          429,
+          `Há capacidade para ${available} destinatários neste período de 24 horas; a campanha selecionou ${recipientCount}.`,
+        );
+      }
+
+      if (previous) {
+        await tx.reputationCampaignRun.update({
+          where: {campaignId},
+          data: {
+            totalRecipients: recipientCount,
+            remainingRecipients: recipientCount,
+            active: recipientCount > 0,
+            createdAt: new Date(),
+          },
+        });
+      } else {
+        await tx.reputationCampaignRun.create({
+          data: {
+            campaignId,
+            projectId,
+            totalRecipients: recipientCount,
+            remainingRecipients: recipientCount,
+            active: recipientCount > 0,
+          },
+        });
+      }
+      return true;
+    });
+  }
+
+  /**
+   * Atomically transfer one campaign slot into an email reservation, or reserve
+   * one API/workflow send against the project's shared rolling 24-hour capacity.
+   */
+  public static async reserveDispatch(params: {
+    projectId: string;
+    emailId: string;
+    campaignId: string | null;
+  }): Promise<{enabled: boolean; allowed: boolean; defer?: boolean; reason?: string}> {
+    return prisma.$transaction(async tx => {
+      if (!(await this.lockProject(tx, params.projectId))) {
+        return {enabled: false, allowed: true};
+      }
+
+      const control = await tx.projectReputationControl.findUnique({where: {projectId: params.projectId}});
+      if (!control?.enabled) return {enabled: false, allowed: true};
+
+      const now = new Date();
+      const staleCutoff = new Date(now.getTime() - SES_EVENT_GRACE_MS);
+      const orphaned = await tx.reputationReservation.updateMany({
+        where: {
+          projectId: params.projectId,
+          status: ReputationReservationStatus.RESERVED,
+          reservedAt: {lte: staleCutoff},
+        },
+        data: {status: ReputationReservationStatus.UNKNOWN},
+      });
+      if (orphaned.count > 0) {
+        const reason = 'Há despachos sem resultado após reinício ou interrupção do worker; capacidade retida por segurança.';
+        await tx.projectReputationControl.update({
+          where: {projectId: params.projectId},
+          data: {paused: true, pausedAt: now, pauseReason: reason},
+        });
+        return {enabled: true, allowed: false, defer: true, reason};
+      }
+
+      if (control.paused) {
+        return {enabled: true, allowed: false, defer: true, reason: control.pauseReason || 'Envio comercial pausado.'};
+      }
+
+      const prior = await tx.reputationReservation.findUnique({where: {emailId: params.emailId}});
+      if (prior && prior.status !== ReputationReservationStatus.RELEASED) {
+        return {enabled: true, allowed: false, defer: false, reason: 'Este e-mail já possui uma reserva de envio.'};
+      }
+
+      const project = await tx.project.findUnique({where: {id: params.projectId}, select: {disabled: true}});
+      if (!project || project.disabled) {
+        return {enabled: true, allowed: false, defer: true, reason: 'O projeto está desativado.'};
+      }
+
+      const eventGaps = await tx.reputationReservation.count({
+        where: {
+          projectId: params.projectId,
+          status: ReputationReservationStatus.ACCEPTED,
+          acceptedAt: {lte: new Date(now.getTime() - SES_EVENT_GRACE_MS)},
+          snsEventAt: null,
+        },
+      });
+      if (eventGaps > 0) {
+        const preventivePauseReason = 'Eventos SES não foram recebidos em até 15 minutos; novos envios comerciais pausados.';
+        await tx.projectReputationControl.update({
+          where: {projectId: params.projectId},
+          data: {paused: true, pausedAt: now, pauseReason: preventivePauseReason},
+        });
+        return {enabled: true, allowed: false, defer: true, reason: preventivePauseReason};
+      }
+
+      const usage = await this.readUsage(tx, params.projectId, now);
+      const campaignRun = params.campaignId
+        ? await tx.reputationCampaignRun.findUnique({where: {campaignId: params.campaignId}})
+        : null;
+      const campaignHasReservedSlot = Boolean(campaignRun?.active && campaignRun.remainingRecipients > 0);
+      const totalUsage = this.usageTotal(usage);
+      if (totalUsage > control.dailyLimit) {
+        return {
+          enabled: true,
+          allowed: false,
+          defer: true,
+          reason: 'O limite diário foi reduzido abaixo da capacidade já reservada.',
+        };
+      }
+      if (totalUsage >= control.dailyLimit && !campaignHasReservedSlot) {
+        const acceptedAndInFlight = usage.accepted + usage.reserved + usage.unknown;
+        if (acceptedAndInFlight >= control.dailyLimit) {
+          const reason = 'Limite diário alcançado; envios comerciais pausados até revisão da equipe.';
+          await tx.projectReputationControl.update({
+            where: {projectId: params.projectId},
+            data: {paused: true, pausedAt: now, pauseReason: reason},
+          });
+          return {enabled: true, allowed: false, defer: true, reason};
+        }
+        return {
+          enabled: true,
+          allowed: false,
+          defer: false,
+          reason: 'A capacidade diária está reservada para outra campanha selecionada.',
+        };
+      }
+
+      let campaignId: string | null = null;
+      if (params.campaignId) {
+        const run = campaignRun;
+        if (run?.active && run.remainingRecipients > 0) {
+          await tx.reputationCampaignRun.update({
+            where: {campaignId: params.campaignId},
+            data: {
+              remainingRecipients: {decrement: 1},
+              ...(run.remainingRecipients === 1 ? {active: false} : {}),
+            },
+          });
+          campaignId = params.campaignId;
+        } else if (run) {
+          return {enabled: true, allowed: false, defer: false, reason: 'A reserva de audiência desta campanha foi esgotada.'};
+        }
+      }
+
+      // A campaign reservation already holds the audience capacity. Otherwise this
+      // email consumes one previously unreserved slot from the common project cap.
+      if (!campaignId && this.usageTotal(usage) + 1 > control.dailyLimit) {
+        return {enabled: true, allowed: false, defer: false, reason: 'Não há capacidade diária disponível para este envio.'};
+      }
+
+      if (prior?.status === ReputationReservationStatus.RELEASED) {
+        await tx.reputationReservation.update({
+          where: {emailId: params.emailId},
+          data: {
+            projectId: params.projectId,
+            campaignId,
+            status: ReputationReservationStatus.RESERVED,
+            reservedAt: now,
+            acceptedAt: null,
+            snsEventAt: null,
+          },
+        });
+      } else {
+        await tx.reputationReservation.create({
+          data: {
+            emailId: params.emailId,
+            projectId: params.projectId,
+            campaignId,
+            status: ReputationReservationStatus.RESERVED,
+            reservedAt: now,
+          },
+        });
+      }
+
+      return {enabled: true, allowed: true};
+    });
+  }
+
+  public static async markAccepted(emailId: string, acceptedAt = new Date()): Promise<void> {
+    await prisma.reputationReservation.updateMany({
+      where: {emailId, status: ReputationReservationStatus.RESERVED},
+      data: {status: ReputationReservationStatus.ACCEPTED, acceptedAt},
+    });
+  }
+
+  /** Provider errors are ambiguous; retain the reservation as UNKNOWN for the full window. */
+  public static async markUnknown(emailId: string): Promise<void> {
+    await prisma.reputationReservation.updateMany({
+      where: {emailId, status: ReputationReservationStatus.RESERVED},
+      data: {status: ReputationReservationStatus.UNKNOWN, reservedAt: new Date()},
+    });
+  }
+
+  /** Release capacity only when no SES request was started. */
+  public static async releaseDispatch(emailId: string): Promise<void> {
+    await prisma.$transaction(async tx => {
+      const reservation = await tx.reputationReservation.findUnique({where: {emailId}});
+      if (!reservation || reservation.status !== ReputationReservationStatus.RESERVED) return;
+
+      await this.lockProject(tx, reservation.projectId);
+      await tx.reputationReservation.update({
+        where: {emailId},
+        data: {status: ReputationReservationStatus.RELEASED},
+      });
+      if (reservation.campaignId) {
+        await this.restoreCampaignSlot(tx, reservation.campaignId);
+      }
+    });
+  }
+
+  private static async restoreCampaignSlot(tx: Transaction, campaignId: string): Promise<void> {
+    const run = await tx.reputationCampaignRun.findUnique({where: {campaignId}});
+    if (!run?.active) return;
+    const remainingRecipients = run.remainingRecipients + 1;
+    await tx.reputationCampaignRun.update({
+      where: {campaignId},
+      data: {remainingRecipients, active: true},
+    });
+  }
+
+  public static async releaseCampaignRecipients(campaignId: string, count: number): Promise<void> {
+    if (count <= 0) return;
+    await prisma.$transaction(async tx => {
+      const initialRun = await tx.reputationCampaignRun.findUnique({where: {campaignId}});
+      if (!initialRun) return;
+      await this.lockProject(tx, initialRun.projectId);
+      const run = await tx.reputationCampaignRun.findUnique({where: {campaignId}});
+      if (!run?.active) return;
+      const released = Math.min(count, run.remainingRecipients);
+      const remainingRecipients = run.remainingRecipients - released;
+      await tx.reputationCampaignRun.update({
+        where: {campaignId},
+        data: {remainingRecipients, active: remainingRecipients > 0},
+      });
+    });
+  }
+
+  public static async cancelCampaignRun(campaignId: string): Promise<void> {
+    await prisma.$transaction(async tx => {
+      const initialRun = await tx.reputationCampaignRun.findUnique({where: {campaignId}});
+      if (!initialRun) return;
+      await this.lockProject(tx, initialRun.projectId);
+      const run = await tx.reputationCampaignRun.findUnique({where: {campaignId}});
+      if (!run?.active) return;
+      await tx.reputationCampaignRun.update({
+        where: {campaignId},
+        data: {
+          active: false,
+          remainingRecipients: 0,
+          cancelledRecipients: {increment: run.remainingRecipients},
+        },
+      });
+    });
+  }
+
+  public static async reserveNextBatchAt(projectId: string): Promise<Date> {
+    return prisma.$transaction(async tx => {
+      if (!(await this.lockProject(tx, projectId))) return new Date();
+      const control = await tx.projectReputationControl.findUnique({where: {projectId}});
+      if (!control?.enabled) return new Date();
+
+      const now = new Date();
+      const startsAt = control.nextBatchAt && control.nextBatchAt > now ? control.nextBatchAt : now;
+      const nextBatchAt = new Date(startsAt.getTime() + control.batchIntervalMinutes * 60 * 1000);
+      await tx.projectReputationControl.update({where: {projectId}, data: {nextBatchAt}});
+      return startsAt;
+    });
+  }
+
+  public static async recordSesEvent(emailId: string): Promise<void> {
+    const now = new Date();
+    const email = await prisma.email.findUnique({where: {id: emailId}, select: {sentAt: true}});
+    const acceptedAt = email?.sentAt ?? now;
+
+    await prisma.$transaction(async tx => {
+      // An SNS event proves SES accepted the message even if the worker died before
+      // persisting the provider response. Resolve that reservation instead of leaving
+      // a false in-progress slot after a worker restart.
+      await tx.reputationReservation.updateMany({
+        where: {
+          emailId,
+          status: {in: [ReputationReservationStatus.RESERVED, ReputationReservationStatus.UNKNOWN]},
+        },
+        data: {
+          status: ReputationReservationStatus.ACCEPTED,
+          acceptedAt,
+          snsEventAt: now,
+        },
+      });
+      await tx.reputationReservation.updateMany({
+        where: {emailId, status: ReputationReservationStatus.ACCEPTED, snsEventAt: null},
+        data: {snsEventAt: now},
+      });
+    });
+  }
+
+  /** A complaint or two hard bounces in 24h latches a pause until an operator resumes. */
+  public static async evaluateReputation(projectId: string): Promise<void> {
+    await prisma.$transaction(async tx => {
+      if (!(await this.lockProject(tx, projectId))) return;
+      const control = await tx.projectReputationControl.findUnique({where: {projectId}});
+      if (!control?.enabled || control.paused) return;
+
+      const cutoff24h = new Date(Date.now() - WINDOW_24_HOURS_MS);
+      const [complaints, bounceRows] = await Promise.all([
+        tx.email.count({where: {projectId, complainedAt: {gte: cutoff24h}}}),
+        tx.$queryRaw<Array<{count: bigint}>>`
+          SELECT COUNT(DISTINCT e."id")::bigint AS count
+          FROM "emails" e
+          WHERE e."projectId" = ${projectId}
+            AND e."bouncedAt" >= ${cutoff24h}
+            AND EXISTS (
+              SELECT 1 FROM "events" ev
+              WHERE ev."projectId" = e."projectId"
+                AND ev."name" = 'email.bounce'
+                AND ev."emailId" = e."id"
+                AND ev."data"->>'bounceType' = 'Permanent'
+            )
+        `,
+      ]);
+      const bounces = Number(bounceRows[0]?.count ?? 0);
+      const reason =
+        complaints > 0
+          ? 'Reclamação SES recente; novos envios comerciais pausados para revisão.'
+          : bounces >= 2
+            ? 'Dois ou mais hard bounces em 24 horas; novos envios comerciais pausados.'
+            : null;
+      if (reason) {
+        await tx.projectReputationControl.update({
+          where: {projectId},
+          data: {paused: true, pausedAt: new Date(), pauseReason: reason},
+        });
+      }
+    });
+  }
+
+}

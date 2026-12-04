@@ -25,6 +25,7 @@ import {buildEmailHeaders, classifyEmail} from './EmailHeaderService.js';
 import {EmailService} from './EmailService.js';
 import {NtfyService} from './NtfyService.js';
 import {QueueService} from './QueueService.js';
+import {ReputationControlService} from './ReputationControlService.js';
 import {SegmentService} from './SegmentService.js';
 import {Keys} from './keys.js';
 import {DASHBOARD_URI, STRIPE_ENABLED} from '../app/constants.js';
@@ -547,6 +548,14 @@ export class CampaignService {
         throw new HttpException(400, 'Scheduled time must be in the future');
       }
 
+      const reputation = await ReputationControlService.getSettings(projectId);
+      if (campaign.type === TemplateType.MARKETING && reputation?.enabled && recipientCount > reputation.dailyLimit) {
+        throw new HttpException(
+          429,
+          `A audiência tem ${recipientCount} contatos, acima do limite diário de ${reputation.dailyLimit}. Selecione um público menor.`,
+        );
+      }
+
       // Update campaign status
       const updatedCampaign = await prisma.campaign.update({
         where: {id: campaignId},
@@ -604,6 +613,12 @@ export class CampaignService {
       recipientCount = await this.getRecipientCount(projectId, campaign);
     }
 
+    const reputation = await ReputationControlService.getSettings(projectId);
+    const reputationManaged = campaign.type === TemplateType.MARKETING && Boolean(reputation?.enabled);
+    if (reputationManaged) {
+      await ReputationControlService.reserveCampaign(projectId, campaignId, recipientCount);
+    }
+
     // Update campaign to SENDING status
     const updatedCampaign = await prisma.campaign.update({
       where: {id: campaignId},
@@ -628,12 +643,15 @@ export class CampaignService {
     );
 
     // Queue first batch to start the cursor-based chain
+    const firstBatchAt = reputationManaged
+      ? await ReputationControlService.reserveNextBatchAt(projectId)
+      : new Date();
     await QueueService.queueCampaignBatch({
       campaignId,
       batchNumber: 1,
       offset: 0,
-      limit: BATCH_SIZE,
-    });
+      limit: reputationManaged ? Math.min(BATCH_SIZE, reputation?.batchSize || BATCH_SIZE) : BATCH_SIZE,
+    }, Math.max(0, firstBatchAt.getTime() - Date.now()));
   }
 
   /**
@@ -664,7 +682,15 @@ export class CampaignService {
     }
 
     // Get batch of recipients using cursor-based pagination
-    const {contacts, nextCursor, hasMore} = await this.getRecipientsCursor(campaign.projectId, campaign, limit, cursor);
+    const reputation = await ReputationControlService.getSettings(campaign.projectId);
+    const reputationManaged = campaign.type === TemplateType.MARKETING && Boolean(reputation?.enabled);
+    const effectiveLimit = reputationManaged ? Math.min(limit, reputation?.batchSize || BATCH_SIZE) : limit;
+    const {contacts, nextCursor, hasMore} = await this.getRecipientsCursor(
+      campaign.projectId,
+      campaign,
+      effectiveLimit,
+      cursor,
+    );
 
     // Parse the Liquid templates once per batch rather than once per recipient. The
     // subject and body are identical for every contact, only the variables differ.
@@ -710,13 +736,16 @@ export class CampaignService {
 
     // Queue next batch if there are more contacts
     if (hasMore && nextCursor) {
+      const nextBatchAt = reputationManaged
+        ? await ReputationControlService.reserveNextBatchAt(campaign.projectId)
+        : new Date();
       await QueueService.queueCampaignBatch({
         campaignId,
         batchNumber: batchNumber + 1,
         offset: 0, // Not used with cursor pagination
-        limit,
+        limit: effectiveLimit,
         cursor: nextCursor,
-      });
+      }, Math.max(0, nextBatchAt.getTime() - Date.now()));
     } else {
       // Last batch: reconcile totalRecipients to the actual number of emails created.
       // Dynamic segments re-evaluate on each batch query, so contacts that left the
@@ -724,6 +753,15 @@ export class CampaignService {
       // reconciliation, sentCount can never reach the original totalRecipients and the
       // campaign remains stuck in SENDING forever.
       const actualEmailCount = await prisma.email.count({where: {campaignId}});
+
+      // A dynamic audience can change while its cursor is being consumed. Release
+      // capacity reserved for recipients that did not result in an Email row.
+      if (reputationManaged && campaign.totalRecipients > actualEmailCount) {
+        await ReputationControlService.releaseCampaignRecipients(
+          campaignId,
+          campaign.totalRecipients - actualEmailCount,
+        );
+      }
 
       await prisma.campaign.update({
         where: {id: campaignId},
@@ -1100,6 +1138,8 @@ export class CampaignService {
         },
       },
     });
+
+    await ReputationControlService.cancelCampaignRun(campaignId);
 
     // Now that no further email can be dispatched, the answer is stable.
     if (await this.hasDepartedEmail(campaignId)) {

@@ -22,6 +22,7 @@ import {MeterService} from '../services/MeterService.js';
 import {NtfyService} from '../services/NtfyService.js';
 import {QueueService} from '../services/QueueService.js';
 import {SecurityService} from '../services/SecurityService.js';
+import {ReputationControlService} from '../services/ReputationControlService.js';
 import {CatchAsync} from '../utils/asyncHandler.js';
 
 /**
@@ -586,6 +587,15 @@ export class Webhooks {
         data: {...updateData, status: nextStatus(email.status, updateData.status as EmailStatus | undefined)},
       });
 
+      // Any accepted SES notification confirms that the SNS event path is alive.
+      // This is best-effort so reputation metrics never interfere with delivery
+      // updates or SNS acknowledgement.
+      try {
+        await ReputationControlService.recordSesEvent(email.id);
+      } catch (error) {
+        signale.warn(`[WEBHOOK] Could not record SES event health for email ${email.id}:`, error);
+      }
+
       // The campaign counters the stats endpoint reads live on the campaign row, and this
       // event has just moved one of them. They are not incremented from here: this handler
       // runs once per recipient per event, so a write per event would serialize thousands of
@@ -607,6 +617,11 @@ export class Webhooks {
       const isNewSuppression =
         (countsTowardBounceRate && !alreadyBounced) || (eventType === 'Complaint' && !alreadyComplained);
       if (isNewSuppression && !isSimulated) {
+        try {
+          await ReputationControlService.evaluateReputation(email.projectId);
+        } catch (error) {
+          signale.warn(`[WEBHOOK] Preventive reputation check failed for project ${email.projectId}:`, error);
+        }
         await SecurityService.checkAndEnforceSecurityLimits(email.projectId);
       }
 
