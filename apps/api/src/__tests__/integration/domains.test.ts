@@ -3,6 +3,17 @@ import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {DomainService} from '../../services/DomainService.js';
 import * as SESService from '../../services/SESService.js';
 
+const sesMocks = vi.hoisted(() => ({
+  verifyDomain: vi.fn(),
+  getDomainVerificationAttributes: vi.fn(),
+  deleteIdentity: vi.fn(),
+  disableFeedbackForwarding: vi.fn(),
+}));
+
+// DomainService captures named imports at module load, so use a module mock rather
+// than a later spy. This keeps every SES operation inside the test process.
+vi.mock('../../services/SESService.js', () => sesMocks);
+
 /**
  * Integration tests for Domain verification and ownership checks
  * Tests the security feature that prevents domains from being linked to multiple projects
@@ -11,13 +22,14 @@ import * as SESService from '../../services/SESService.js';
 describe('Domain Verification and Ownership Tests', () => {
   const prisma = getPrismaClient();
 
-  // Mock SES service to avoid external AWS calls
   beforeEach(() => {
-    vi.spyOn(SESService, 'verifyDomain').mockResolvedValue(['token1', 'token2', 'token3']);
-    vi.spyOn(SESService, 'getDomainVerificationAttributes').mockResolvedValue({
+    sesMocks.verifyDomain.mockReset().mockResolvedValue(['token1', 'token2', 'token3']);
+    sesMocks.getDomainVerificationAttributes.mockReset().mockResolvedValue({
       status: 'Success',
       tokens: ['token1', 'token2', 'token3'],
     });
+    sesMocks.deleteIdentity.mockReset().mockResolvedValue(false);
+    sesMocks.disableFeedbackForwarding.mockReset().mockResolvedValue(false);
   });
 
   // ========================================
@@ -288,6 +300,7 @@ describe('Domain Verification and Ownership Tests', () => {
 
       // Remove domain
       await DomainService.removeDomain(domain1.id);
+      expect(SESService.deleteIdentity).toHaveBeenCalledWith(domain);
 
       // Check ownership - should not exist
       const checkAfterRemoval = await DomainService.checkDomainOwnership(domain, user.id);
