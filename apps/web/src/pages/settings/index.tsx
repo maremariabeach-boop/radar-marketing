@@ -48,6 +48,7 @@ import {SmtpSettings} from '../../components/SmtpSettings';
 import {DataManagementSettings} from '../../components/DataManagementSettings';
 import {TeamSettings} from '../../components/TeamSettings';
 import {SecuritySettings} from '../../components/SecuritySettings';
+import {ReputationControlSettings} from '../../components/ReputationControlSettings';
 import {useActiveProject} from '../../lib/contexts/ActiveProjectProvider';
 import {network} from '../../lib/network';
 import {useProjects} from '../../lib/hooks/useProject';
@@ -777,6 +778,10 @@ export default function Settings() {
 
             {/* Security Tab */}
             <TabsContent value="security">
+              <ReputationControlSettings
+                projectId={activeProject.id}
+                canManage={currentUserRole === 'OWNER' || currentUserRole === 'ADMIN'}
+              />
               {securityMetrics ? (
                 <SecuritySettings metrics={securityMetrics} isLoading={isLoadingSecurityMetrics} />
               ) : (

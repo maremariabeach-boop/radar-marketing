@@ -1,7 +1,11 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {CampaignAudienceType, CampaignStatus} from '@plunk/db';
+import {CampaignAudienceType, CampaignStatus, TemplateType} from '@plunk/db';
 import {CampaignService} from '../CampaignService';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
+
+const {sendRawEmailMock} = vi.hoisted(() => ({sendRawEmailMock: vi.fn()}));
+
+vi.mock('../SESService.js', () => ({sendRawEmail: sendRawEmailMock}));
 
 // Mock STRIPE_ENABLED for billing limit tests
 vi.mock('../../app/constants.js', async () => {
@@ -20,9 +24,62 @@ describe('CampaignService', () => {
   beforeEach(async () => {
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
+    sendRawEmailMock.mockReset().mockResolvedValue({messageId: 'ses-test-preview'});
+  });
+
+  describe('sendTest', () => {
+    it('dispatches a tagged, tracked preview through the central test quota without creating a campaign send', async () => {
+      await factories.createDomain({projectId, domain: 'example.com', verified: true});
+      const campaign = await factories.createCampaign({
+        projectId,
+        type: TemplateType.HEADLESS,
+        from: 'campaign@example.com',
+      });
+
+      await CampaignService.sendTest(projectId, campaign.id, 'preview@example.net');
+
+      expect(sendRawEmailMock).toHaveBeenCalledOnce();
+      const [message] = sendRawEmailMock.mock.calls[0]!;
+      expect(message).toMatchObject({
+        to: ['preview@example.net'],
+        content: {subject: `[TEST] ${campaign.subject}`, html: campaign.body},
+        tracking: true,
+      });
+      expect(message.headers).toMatchObject({
+        'X-Plunk-Test': 'true',
+        'X-SES-MESSAGE-TAGS': 'plunk-test=true',
+      });
+      expect(await prisma.email.count({where: {projectId}})).toBe(0);
+      expect((await CampaignService.get(projectId, campaign.id)).status).toBe(CampaignStatus.DRAFT);
+    });
+
+    it('does not dispatch a preview from a disabled project', async () => {
+      await factories.createDomain({projectId, domain: 'example.com', verified: true});
+      const campaign = await factories.createCampaign({projectId, from: 'campaign@example.com'});
+      await prisma.project.update({where: {id: projectId}, data: {disabled: true}});
+
+      await expect(CampaignService.sendTest(projectId, campaign.id, 'preview@example.net')).rejects.toMatchObject({
+        code: 403,
+      });
+
+      expect(sendRawEmailMock).not.toHaveBeenCalled();
+    });
   });
 
   describe('create', () => {
+    it('rejects a client-supplied transactional broadcast type', async () => {
+      await expect(
+        CampaignService.create(projectId, {
+          name: 'Transactional broadcast',
+          subject: 'Receipt',
+          body: '<p>Receipt</p>',
+          from: 'test@example.com',
+          audienceType: CampaignAudienceType.ALL,
+          type: TemplateType.TRANSACTIONAL,
+        }),
+      ).rejects.toMatchObject({code: 400});
+    });
+
     it('should create a campaign with ALL audience type', async () => {
       const campaign = await CampaignService.create(projectId, {
         name: 'Test Campaign',
@@ -80,6 +137,14 @@ describe('CampaignService', () => {
   });
 
   describe('update', () => {
+    it('rejects changing a broadcast to the transactional type', async () => {
+      const campaign = await factories.createCampaign({projectId});
+
+      await expect(
+        CampaignService.update(projectId, campaign.id, {type: TemplateType.TRANSACTIONAL}),
+      ).rejects.toMatchObject({code: 400});
+    });
+
     it('should update a draft campaign', async () => {
       const campaign = await factories.createCampaign({
         projectId,
@@ -105,6 +170,21 @@ describe('CampaignService', () => {
       await expect(CampaignService.update(projectId, campaign.id, {name: 'New Name'})).rejects.toThrow(
         'Cannot update campaign that is sending or has been sent',
       );
+    });
+  });
+
+  describe('commercial campaign reputation controls', () => {
+    it('applies the daily cap to a legacy campaign row labeled TRANSACTIONAL', async () => {
+      await prisma.projectReputationControl.create({
+        data: {projectId, enabled: true, dailyLimit: 1, batchSize: 100, batchIntervalMinutes: 60},
+      });
+      await factories.createContact({projectId, subscribed: true});
+      await factories.createContact({projectId, subscribed: true});
+      await factories.createContact({projectId, subscribed: false});
+      const campaign = await factories.createCampaign({projectId, type: TemplateType.TRANSACTIONAL});
+
+      await expect(CampaignService.send(projectId, campaign.id)).rejects.toMatchObject({code: 429});
+      expect((await CampaignService.get(projectId, campaign.id)).status).toBe(CampaignStatus.DRAFT);
     });
   });
 

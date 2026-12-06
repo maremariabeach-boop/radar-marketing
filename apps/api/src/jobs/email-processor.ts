@@ -13,7 +13,7 @@
 import {CampaignStatus, EmailStatus} from '@plunk/db';
 import {isMailboxSimulatorAddress} from '@plunk/shared';
 import type {SendEmailJobData} from '@plunk/types';
-import {type Job, Worker} from 'bullmq';
+import {DelayedError, type Job, Worker} from 'bullmq';
 import signale from 'signale';
 
 import {
@@ -28,14 +28,24 @@ import {
   bodyHasListManagementLink,
   buildEmailHeaders,
   classifyEmail,
+  isCommercialEmail,
   withSourceEmail,
 } from '../services/EmailHeaderService.js';
 import {EmailService} from '../services/EmailService.js';
 import {EventService} from '../services/EventService.js';
 import {MeterService} from '../services/MeterService.js';
 import {emailQueue} from '../services/QueueService.js';
+import {ReputationControlService} from '../services/ReputationControlService.js';
 import {SecurityService} from '../services/SecurityService.js';
 import {getSendingQuota, sendRawEmail} from '../services/SESService.js';
+
+const REPUTATION_RECHECK_DELAY_MS = 5 * 60 * 1000;
+
+async function deferEmailForReputation(job: Job<SendEmailJobData>, emailId: string): Promise<never> {
+  await prisma.email.updateMany({where: {id: emailId, status: EmailStatus.SENDING}, data: {status: EmailStatus.PENDING}});
+  await job.moveToDelayed(Date.now() + REPUTATION_RECHECK_DELAY_MS, job.token);
+  throw new DelayedError();
+}
 
 /**
  * Determine the email sending rate limit (emails per second)
@@ -139,6 +149,8 @@ export async function createEmailWorker() {
             error: `Campaign ${email.campaign.status.toLowerCase()}`,
           },
         });
+        await ReputationControlService.releaseDispatch(emailId);
+        await ReputationControlService.releaseCampaignRecipients(email.campaignId!, 1);
 
         // No `finalizeIfDone` here: it only advances a campaign that is still
         // SENDING, and this branch runs precisely when it is not.
@@ -159,11 +171,29 @@ export async function createEmailWorker() {
         // Cancelled emails are terminal for the campaign — finalize so it doesn't
         // stay stuck in SENDING forever waiting on emails that will never be sent.
         if (email.campaignId) {
+          await ReputationControlService.releaseDispatch(emailId);
+          await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
           await CampaignService.finalizeIfDone(email.campaignId);
         }
         return;
       }
 
+      // Classify once before checking subscription and reuse the result for headers.
+      const emailClass = classifyEmail({
+        sourceType: email.sourceType,
+        templateType: email.template?.type,
+        campaignType: email.campaign?.type,
+        isCampaign: email.campaignId !== null,
+      });
+      const commercial = isCommercialEmail({
+        sourceType: email.sourceType,
+        templateType: email.template?.type,
+        campaignType: email.campaign?.type,
+        isCampaign: email.campaignId !== null,
+      });
+
+      let reputationGuardEnabled = false;
+      let providerAttemptStarted = false;
       try {
         // Update status to sending
         await prisma.email.update({
@@ -184,14 +214,6 @@ export async function createEmailWorker() {
             subscribeUrl: withSourceEmail(`${DASHBOARD_URI}/subscribe/${email.contact.id}`, emailId),
             manageUrl: withSourceEmail(`${DASHBOARD_URI}/manage/${email.contact.id}`, emailId),
           },
-        });
-
-        // Classify the email once: it decides both the unsubscribe footer and the
-        // standards-based headers below.
-        const emailClass = classifyEmail({
-          sourceType: email.sourceType,
-          templateType: email.template?.type,
-          campaignType: email.campaign?.type,
         });
 
         // Compile HTML with unsubscribe footer and badge.
@@ -273,7 +295,75 @@ export async function createEmailWorker() {
           throw new Error(`Project ${email.projectId} has been disabled due to a policy violation`);
         }
 
+        // Reserve project-wide capacity at the final boundary before SES. Delayed
+        // messages stay pending and can still be cancelled with the native campaign UI.
+        const reservation =
+          commercial
+            ? await ReputationControlService.reserveDispatch({
+                projectId: email.projectId,
+                emailId,
+                campaignId: email.campaignId,
+              })
+            : {enabled: false, allowed: true};
+        reputationGuardEnabled = reservation.enabled;
+        if (reservation.enabled && !reservation.allowed) {
+          if (reservation.defer !== false) {
+            signale.warn(`[EMAIL-PROCESSOR] Deferring email ${emailId}: ${reservation.reason}`);
+            await deferEmailForReputation(job, emailId);
+          }
+
+          await prisma.email.update({
+            where: {id: emailId},
+            data: {status: EmailStatus.FAILED, error: reservation.reason || 'Reputation capacity unavailable'},
+          });
+          if (email.campaignId) {
+            await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
+            await CampaignService.finalizeIfDone(email.campaignId);
+          }
+          return;
+        }
+
+        // Revalidate at the final send boundary. This catches an opt-out, project
+        // disable or campaign cancellation that happened while this job rendered
+        // the message or waited in the worker. Release a held slot before stopping.
+        const dispatchState = await prisma.email.findUnique({
+          where: {id: emailId},
+          select: {
+            status: true,
+            contact: {select: {subscribed: true}},
+            project: {select: {disabled: true}},
+            campaign: {select: {status: true}},
+          },
+        });
+        const dispatchBlockReason = !dispatchState
+          ? 'Email no longer exists'
+          : dispatchState.project.disabled
+            ? 'Project is disabled'
+            : commercial && !dispatchState.contact.subscribed
+              ? 'Contact is unsubscribed or suppressed'
+              : email.campaignId && dispatchState.campaign?.status !== CampaignStatus.SENDING
+                ? `Campaign ${dispatchState.campaign?.status?.toLowerCase() || 'cancelled'}`
+                : dispatchState.status !== EmailStatus.SENDING
+                  ? 'Email is no longer pending dispatch'
+                  : null;
+
+        if (dispatchBlockReason) {
+          await prisma.email.updateMany({
+            where: {id: emailId, status: EmailStatus.SENDING},
+            data: {status: EmailStatus.FAILED, error: dispatchBlockReason},
+          });
+          if (reputationGuardEnabled) {
+            await ReputationControlService.releaseDispatch(emailId);
+          }
+          if (email.campaignId) {
+            await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
+          }
+          if (email.campaignId) await CampaignService.finalizeIfDone(email.campaignId);
+          return;
+        }
+
         // Send via AWS SES
+        providerAttemptStarted = true;
         const result = await sendRawEmail({
           from: {
             name: fromName,
@@ -289,6 +379,10 @@ export async function createEmailWorker() {
           tracking: shouldTrack,
           attachments: email.attachments as {filename: string; content: string; contentType: string}[] | null,
         });
+
+        if (reputationGuardEnabled) {
+          await ReputationControlService.markAccepted(emailId);
+        }
 
         // Mark as sent with SES message ID.
         //
@@ -357,6 +451,27 @@ export async function createEmailWorker() {
           await CampaignService.finalizeIfDone(email.campaignId);
         }
       } catch (error) {
+        if (error instanceof DelayedError) {
+          throw error;
+        }
+
+        if (reputationGuardEnabled) {
+          try {
+            if (providerAttemptStarted) {
+              await ReputationControlService.markUnknown(emailId);
+            } else {
+              await ReputationControlService.releaseDispatch(emailId);
+              if (email.campaignId) {
+                await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
+              }
+            }
+          } catch (reservationError) {
+            signale.error(`[EMAIL-PROCESSOR] Could not finalize reputation reservation for ${emailId}:`, reservationError);
+          }
+        } else if (!providerAttemptStarted && email.campaignId) {
+          await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
+        }
+
         signale.error(`[EMAIL-PROCESSOR] Failed to send email ${emailId}:`, error);
 
         // Mark as failed

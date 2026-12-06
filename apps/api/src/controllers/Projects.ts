@@ -1,11 +1,13 @@
 import {Controller, Delete, Get, Middleware, Patch, Post} from '@overnightjs/core';
 import type {NextFunction, Request, Response} from 'express';
 import {MembershipSchemas, UtilitySchemas} from '@plunk/shared';
+import {z} from 'zod';
 
 import {prisma} from '../database/prisma.js';
 import {HttpException} from '../exceptions/index.js';
 import {requireAuth, requireEmailVerified} from '../middleware/auth.js';
 import {MembershipService} from '../services/MembershipService.js';
+import {ReputationControlService} from '../services/ReputationControlService.js';
 import {SecurityService} from '../services/SecurityService.js';
 import {CatchAsync} from '../utils/asyncHandler.js';
 
@@ -96,6 +98,50 @@ export class Projects {
       success: true,
       data: metrics,
     });
+  }
+
+  /**
+   * Get project-wide commercial send warming controls and operational counters.
+   * GET /projects/:id/reputation
+   */
+  @Get(':id/reputation')
+  @Middleware([requireAuth, requireEmailVerified])
+  @CatchAsync
+  private async getReputationControl(req: Request, res: Response, _next: NextFunction) {
+    const auth = res.locals.auth;
+    const {id} = UtilitySchemas.id.parse(req.params);
+    await MembershipService.requireAccess(auth.userId!, id);
+
+    return res.json({success: true, data: await ReputationControlService.getStatus(id)});
+  }
+
+  /**
+   * Configure the project-wide daily cap or explicitly pause/resume its queue.
+   * The endpoint intentionally has no `enabled` field, so panel users cannot
+   * bypass the dispatch guard after it has been activated.
+   * PATCH /projects/:id/reputation
+   */
+  @Patch(':id/reputation')
+  @Middleware([requireAuth, requireEmailVerified])
+  @CatchAsync
+  private async updateReputationControl(req: Request, res: Response, _next: NextFunction) {
+    const auth = res.locals.auth;
+    const {id} = UtilitySchemas.id.parse(req.params);
+    await MembershipService.requireAdminAccess(auth.userId!, id);
+
+    const body = z
+      .object({
+        dailyLimit: z.number().int().min(1).max(2_147_483_647).optional(),
+        paused: z.boolean().optional(),
+      })
+      .strict()
+      .refine(value => value.dailyLimit !== undefined || value.paused !== undefined, {
+        message: 'Informe o limite diário ou o estado de pausa.',
+      })
+      .parse(req.body);
+
+    await ReputationControlService.configure(id, body);
+    return res.json({success: true, data: await ReputationControlService.getStatus(id)});
   }
 
   /**

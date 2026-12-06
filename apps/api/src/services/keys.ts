@@ -53,6 +53,11 @@ export const Keys = {
       return `billing:limit_email:${projectId}:${sourceType}:${year}-${month}`;
     },
   },
+  Reputation: {
+    testSendQuota(projectId: string): string {
+      return `reputation:test-send:${projectId}`;
+    },
+  },
   Security: {
     rates(projectId: string): string {
       return `security:${projectId}:rates`;

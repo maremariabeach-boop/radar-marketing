@@ -121,7 +121,8 @@ describe('plunk_send_campaign confirmation', () => {
 
     const text = await response.text();
 
-    expect(text).toContain('43,812 recipients');
+    // Intl formatting follows the runtime locale (comma in en-US, dot in pt-BR).
+    expect(text).toMatch(/43[,.]812 recipients/);
     expect(text).toMatch(/cannot be undone/i);
     expect(text).toContain('March newsletter');
 

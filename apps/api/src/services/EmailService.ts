@@ -36,7 +36,6 @@ interface SendEmailParams {
   workflowExecutionId?: string;
   workflowStepExecutionId?: string;
   recipientEmail?: string; // Optional custom recipient email (overrides contact.email)
-  isTransactional?: boolean; // Override source type to TRANSACTIONAL (e.g. for transactional campaigns)
 }
 
 /**
@@ -57,17 +56,20 @@ export class EmailService {
         select: {type: true},
       });
 
-      // If using a marketing template, check subscription status
-      if (template?.type === 'MARKETING') {
+      // Marketing and HEADLESS templates are commercial even when submitted
+      // through the transactional API. HEADLESS only controls rendering; it is
+      // not a trusted signal that the message is transactional.
+      if (template?.type === 'MARKETING' || template?.type === 'HEADLESS') {
         const contact = await prisma.contact.findUnique({
           where: {id: params.contactId},
           select: {subscribed: true, email: true},
         });
 
         if (!contact?.subscribed) {
+          const templateLabel = template.type === 'MARKETING' ? 'marketing template' : 'a commercial template';
           throw new HttpException(
             400,
-            `Cannot send marketing template to unsubscribed contact ${contact?.email || params.contactId}. Use a transactional template or send without a template.`,
+            `Cannot send ${templateLabel} to unsubscribed contact ${contact?.email || params.contactId}. Use a transactional template for genuine transactional messages.`,
           );
         }
       }
@@ -116,23 +118,10 @@ export class EmailService {
    * Send a campaign email
    */
   public static async sendCampaignEmail(params: SendEmailParams): Promise<Email> {
-    // Check if campaign or template is transactional to determine source type
-    let sourceType: EmailSourceType = EmailSourceType.CAMPAIGN;
-
-    if (params.isTransactional) {
-      sourceType = EmailSourceType.TRANSACTIONAL;
-    } else if (params.templateId) {
-      const template = await prisma.template.findUnique({
-        where: {id: params.templateId},
-        select: {type: true},
-      });
-
-      // If template is marked as TRANSACTIONAL, use TRANSACTIONAL sourceType
-      // This ensures unsubscribe footer is not added to transactional emails
-      if (template?.type === 'TRANSACTIONAL') {
-        sourceType = EmailSourceType.TRANSACTIONAL;
-      }
-    }
+    // Campaigns are broadcasts, so they remain commercial even when an old row
+    // or caller attempts to label the campaign as transactional. Genuine
+    // transactional mail uses sendTransactionalEmail/sendWorkflowEmail instead.
+    const sourceType = EmailSourceType.CAMPAIGN;
 
     // Check billing limit before sending
     const limitCheck = await BillingLimitService.checkLimit(params.projectId, sourceType);

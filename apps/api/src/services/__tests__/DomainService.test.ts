@@ -4,6 +4,17 @@ import {DomainService} from '../DomainService.js';
 import {HttpException} from '../../exceptions/index.js';
 import * as SESService from '../SESService.js';
 
+const sesMocks = vi.hoisted(() => ({
+  verifyDomain: vi.fn(),
+  getDomainVerificationAttributes: vi.fn(),
+  deleteIdentity: vi.fn(),
+  disableFeedbackForwarding: vi.fn(),
+}));
+
+// DomainService captures these named imports when its module loads. Mock the
+// module before import rather than spying on its namespace afterward.
+vi.mock('../SESService.js', () => sesMocks);
+
 /**
  * Unit tests for DomainService
  * Focuses on business logic, validation, and edge cases
@@ -12,17 +23,13 @@ describe('DomainService', () => {
   const prisma = getPrismaClient();
 
   beforeEach(() => {
-    // Mock SES service calls to avoid AWS API calls
-    vi.spyOn(SESService, 'verifyDomain').mockResolvedValue(['token1', 'token2', 'token3']);
-    vi.spyOn(SESService, 'getDomainVerificationAttributes').mockResolvedValue({
+    sesMocks.verifyDomain.mockReset().mockResolvedValue(['token1', 'token2', 'token3']);
+    sesMocks.getDomainVerificationAttributes.mockReset().mockResolvedValue({
       status: 'Success',
       tokens: ['token1', 'token2', 'token3'],
     });
-    // DomainService swallows failures from these two, so an unmocked call is invisible
-    // in the results while still hitting AWS on every run — and for anyone whose .env
-    // holds real credentials it would mutate a live SES account.
-    vi.spyOn(SESService, 'deleteIdentity').mockResolvedValue(false);
-    vi.spyOn(SESService, 'disableFeedbackForwarding').mockResolvedValue(false);
+    sesMocks.deleteIdentity.mockReset().mockResolvedValue(false);
+    sesMocks.disableFeedbackForwarding.mockReset().mockResolvedValue(false);
   });
 
   // ========================================
@@ -376,6 +383,7 @@ describe('DomainService', () => {
 
       const deleted = await prisma.domain.findUnique({where: {id: domain.id}});
       expect(deleted).toBeNull();
+      expect(SESService.deleteIdentity).toHaveBeenCalledWith('remove-me.com');
     });
 
     it('should throw error when domain is used in templates', async () => {

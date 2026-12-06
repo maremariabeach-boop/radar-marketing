@@ -25,6 +25,7 @@ import {buildEmailHeaders, classifyEmail} from './EmailHeaderService.js';
 import {EmailService} from './EmailService.js';
 import {NtfyService} from './NtfyService.js';
 import {QueueService} from './QueueService.js';
+import {ReputationControlService} from './ReputationControlService.js';
 import {SegmentService} from './SegmentService.js';
 import {Keys} from './keys.js';
 import {DASHBOARD_URI, STRIPE_ENABLED} from '../app/constants.js';
@@ -51,6 +52,10 @@ export class CampaignService {
    * Create a new campaign
    */
   public static async create(projectId: string, data: CreateCampaignData): Promise<Campaign> {
+    if (data.type === TemplateType.TRANSACTIONAL) {
+      throw new HttpException(400, 'Campaign broadcasts are commercial. Use a transactional API or workflow message instead.');
+    }
+
     // Validate segment if provided
     if (data.audienceType === CampaignAudienceType.SEGMENT) {
       if (!data.segmentId) {
@@ -124,6 +129,10 @@ export class CampaignService {
       throw new HttpException(400, 'Cannot update campaign that is sending or has been sent');
     }
 
+    if (data.type === TemplateType.TRANSACTIONAL) {
+      throw new HttpException(400, 'Campaign broadcasts are commercial. Use a transactional API or workflow message instead.');
+    }
+
     // Build base update data using shared utility
     const updateData: Prisma.CampaignUpdateInput = buildEmailFieldsUpdate(data) as Prisma.CampaignUpdateInput;
 
@@ -172,7 +181,10 @@ export class CampaignService {
 
     // If audience-related fields changed and campaign is still a draft, recalculate totalRecipients
     const audienceChanged =
-      data.audienceType !== undefined || data.segmentId !== undefined || data.audienceCondition !== undefined;
+      data.type !== undefined ||
+      data.audienceType !== undefined ||
+      data.segmentId !== undefined ||
+      data.audienceCondition !== undefined;
 
     if (audienceChanged && updatedCampaign.status === CampaignStatus.DRAFT) {
       const recipientCount = await this.getRecipientCount(projectId, updatedCampaign);
@@ -547,6 +559,14 @@ export class CampaignService {
         throw new HttpException(400, 'Scheduled time must be in the future');
       }
 
+      const reputation = await ReputationControlService.getSettings(projectId);
+      if (reputation?.enabled && recipientCount > reputation.dailyLimit) {
+        throw new HttpException(
+          429,
+          `A audiência tem ${recipientCount} contatos, acima do limite diário de ${reputation.dailyLimit}. Selecione um público menor.`,
+        );
+      }
+
       // Update campaign status
       const updatedCampaign = await prisma.campaign.update({
         where: {id: campaignId},
@@ -604,6 +624,12 @@ export class CampaignService {
       recipientCount = await this.getRecipientCount(projectId, campaign);
     }
 
+    const reputation = await ReputationControlService.getSettings(projectId);
+    const reputationManaged = Boolean(reputation?.enabled);
+    if (reputationManaged) {
+      await ReputationControlService.reserveCampaign(projectId, campaignId, recipientCount);
+    }
+
     // Update campaign to SENDING status
     const updatedCampaign = await prisma.campaign.update({
       where: {id: campaignId},
@@ -628,12 +654,15 @@ export class CampaignService {
     );
 
     // Queue first batch to start the cursor-based chain
+    const firstBatchAt = reputationManaged
+      ? await ReputationControlService.reserveNextBatchAt(projectId)
+      : new Date();
     await QueueService.queueCampaignBatch({
       campaignId,
       batchNumber: 1,
       offset: 0,
-      limit: BATCH_SIZE,
-    });
+      limit: reputationManaged ? Math.min(BATCH_SIZE, reputation?.batchSize || BATCH_SIZE) : BATCH_SIZE,
+    }, Math.max(0, firstBatchAt.getTime() - Date.now()));
   }
 
   /**
@@ -664,7 +693,15 @@ export class CampaignService {
     }
 
     // Get batch of recipients using cursor-based pagination
-    const {contacts, nextCursor, hasMore} = await this.getRecipientsCursor(campaign.projectId, campaign, limit, cursor);
+    const reputation = await ReputationControlService.getSettings(campaign.projectId);
+    const reputationManaged = Boolean(reputation?.enabled);
+    const effectiveLimit = reputationManaged ? Math.min(limit, reputation?.batchSize || BATCH_SIZE) : limit;
+    const {contacts, nextCursor, hasMore} = await this.getRecipientsCursor(
+      campaign.projectId,
+      campaign,
+      effectiveLimit,
+      cursor,
+    );
 
     // Parse the Liquid templates once per batch rather than once per recipient. The
     // subject and body are identical for every contact, only the variables differ.
@@ -700,7 +737,6 @@ export class CampaignService {
           from: campaign.from,
           fromName: campaign.fromName || undefined,
           replyTo: campaign.replyTo || undefined,
-          isTransactional: campaign.type === TemplateType.TRANSACTIONAL,
         });
       } catch (error) {
         signale.error(`[CAMPAIGN] Failed to queue email for contact ${contact.id}:`, error);
@@ -710,13 +746,16 @@ export class CampaignService {
 
     // Queue next batch if there are more contacts
     if (hasMore && nextCursor) {
+      const nextBatchAt = reputationManaged
+        ? await ReputationControlService.reserveNextBatchAt(campaign.projectId)
+        : new Date();
       await QueueService.queueCampaignBatch({
         campaignId,
         batchNumber: batchNumber + 1,
         offset: 0, // Not used with cursor pagination
-        limit,
+        limit: effectiveLimit,
         cursor: nextCursor,
-      });
+      }, Math.max(0, nextBatchAt.getTime() - Date.now()));
     } else {
       // Last batch: reconcile totalRecipients to the actual number of emails created.
       // Dynamic segments re-evaluate on each batch query, so contacts that left the
@@ -724,6 +763,15 @@ export class CampaignService {
       // reconciliation, sentCount can never reach the original totalRecipients and the
       // campaign remains stuck in SENDING forever.
       const actualEmailCount = await prisma.email.count({where: {campaignId}});
+
+      // A dynamic audience can change while its cursor is being consumed. Release
+      // capacity reserved for recipients that did not result in an Email row.
+      if (reputationManaged && campaign.totalRecipients > actualEmailCount) {
+        await ReputationControlService.releaseCampaignRecipients(
+          campaignId,
+          campaign.totalRecipients - actualEmailCount,
+        );
+      }
 
       await prisma.campaign.update({
         where: {id: campaignId},
@@ -1101,6 +1149,8 @@ export class CampaignService {
       },
     });
 
+    await ReputationControlService.cancelCampaignRun(campaignId);
+
     // Now that no further email can be dispatched, the answer is stable.
     if (await this.hasDepartedEmail(campaignId)) {
       if (!isRepair) {
@@ -1398,49 +1448,40 @@ export class CampaignService {
     // Verify domain is registered and verified before sending
     await DomainService.verifyEmailDomain(campaign.from, projectId);
 
-    // Get project to validate from address
-    const project = await prisma.project.findUnique({
-      where: {id: projectId},
-    });
-
-    if (!project) {
-      throw new HttpException(404, 'Project not found');
-    }
-
-    // Mirror the production classification so the test send carries the same
-    // headers real recipients would get. Test emails use the raw body without the
-    // unsubscribe footer, so there is no unsubscribe URL to advertise. A
-    // transactional campaign resolves to a TRANSACTIONAL source upstream, so map it
-    // here too.
+    // Mirror the production campaign classification so the preview carries the
+    // same commercial headers. Test emails use the raw body without the
+    // unsubscribe footer, so there is no unsubscribe URL to advertise.
     const emailClass = classifyEmail({
-      sourceType:
-        campaign.type === TemplateType.TRANSACTIONAL ? EmailSourceType.TRANSACTIONAL : EmailSourceType.CAMPAIGN,
+      sourceType: EmailSourceType.CAMPAIGN,
+      isCampaign: true,
       campaignType: campaign.type,
     });
 
     // Prepare the email content (no variable replacement for test emails)
-    await sendRawEmail({
-      from: {
-        name: campaign.fromName || project.name || 'Plunk',
-        email: campaign.from,
-      },
-      to: [testEmail],
-      content: {
-        subject: `[TEST] ${campaign.subject}`,
-        html: campaign.body,
-      },
-      reply: campaign.replyTo || undefined,
-      headers: buildEmailHeaders({
-        emailClass,
-        isCampaign: true,
-        customHeaders: {
-          'X-Plunk-Test': 'true',
-          // SES publishes this tag with Send/Delivery notifications so the webhook can
-          // acknowledge preview events, which intentionally have no persisted Email row.
-          'X-SES-MESSAGE-TAGS': 'plunk-test=true',
+    await ReputationControlService.dispatchTest(projectId, async project => {
+      return sendRawEmail({
+        from: {
+          name: campaign.fromName || project.name || 'Plunk',
+          email: campaign.from,
         },
-      }),
-      tracking: false, // Disable tracking for test emails
+        to: [testEmail],
+        content: {
+          subject: `[TEST] ${campaign.subject}`,
+          html: campaign.body,
+        },
+        reply: campaign.replyTo || undefined,
+        headers: buildEmailHeaders({
+          emailClass,
+          isCampaign: true,
+          customHeaders: {
+            'X-Plunk-Test': 'true',
+            // SES publishes this tag with tracked preview events. The webhook
+            // acknowledges them because previews do not create recipient rows.
+            'X-SES-MESSAGE-TAGS': 'plunk-test=true',
+          },
+        }),
+        tracking: true,
+      });
     });
   }
 
@@ -1492,8 +1533,9 @@ export class CampaignService {
   ): Promise<Prisma.ContactWhereInput> {
     const baseWhere: Prisma.ContactWhereInput = {
       projectId,
-      // Transactional campaigns send to all contacts regardless of subscription status
-      ...(campaign.type !== TemplateType.TRANSACTIONAL && {subscribed: true}),
+      // Campaigns are broadcasts. Individual transactional messages use the API
+      // or transactional workflow template path and do not enter campaign audiences.
+      subscribed: true,
     };
 
     switch (campaign.audienceType) {

@@ -1,7 +1,22 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {EmailSourceType, EmailStatus, TrackingMode} from '@plunk/db';
+import {randomUUID} from 'node:crypto';
+import {CampaignStatus, EmailSourceType, EmailStatus, ReputationReservationStatus, TemplateType, TrackingMode} from '@plunk/db';
 import {toPrismaJson} from '@plunk/types';
 import {createServiceMocks, factories, getPrismaClient} from '../../../../../test/helpers';
+import {createEmailWorker} from '../email-processor';
+import {emailQueue} from '../../services/QueueService';
+import {ReputationControlService} from '../../services/ReputationControlService';
+import {SecurityService} from '../../services/SecurityService';
+
+const {sendRawEmailMock, getSendingQuotaMock} = vi.hoisted(() => ({
+  sendRawEmailMock: vi.fn(),
+  getSendingQuotaMock: vi.fn(),
+}));
+
+vi.mock('../../services/SESService.js', () => ({
+  sendRawEmail: sendRawEmailMock,
+  getSendingQuota: getSendingQuotaMock,
+}));
 
 // Mock MeterService
 vi.mock('../../services/MeterService.js', () => ({
@@ -18,6 +33,123 @@ describe('Email Processor', () => {
   beforeEach(async () => {
     const {project} = await factories.createUserWithProject({}, {tracking: TrackingMode.ENABLED});
     projectId = project.id;
+    sendRawEmailMock.mockReset().mockResolvedValue({messageId: `ses-${randomUUID()}`});
+    getSendingQuotaMock.mockReset().mockResolvedValue({maxSendRate: 10, sentLast24Hours: 0, max24HourSend: 1000});
+  });
+
+  async function processQueuedEmail(emailId: string) {
+    const phishingCheck = vi
+      .spyOn(SecurityService, 'checkPhishingContent')
+      .mockResolvedValue({isPhishing: false, confidence: 0, shouldDisable: false});
+    const worker = await createEmailWorker();
+
+    try {
+      await emailQueue.add('send-email', {emailId}, {jobId: `p13-${emailId}`});
+      const deadline = Date.now() + 10000;
+
+      while (Date.now() < deadline) {
+        const email = await prisma.email.findUnique({where: {id: emailId}});
+        if (!email || email.status === EmailStatus.SENT || email.status === EmailStatus.FAILED) {
+          return email;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+
+      throw new Error(`Email ${emailId} did not reach a terminal state in the test worker`);
+    } finally {
+      phishingCheck.mockRestore();
+      await worker.close();
+    }
+  }
+
+  describe('real worker dispatch classification', () => {
+    async function enableReputationControl() {
+      await prisma.projectReputationControl.create({
+        data: {projectId, enabled: true, dailyLimit: 500, batchSize: 100, batchIntervalMinutes: 60},
+      });
+    }
+
+    it('guards a HEADLESS workflow as commercial while keeping the native headless rendering', async () => {
+      await enableReputationControl();
+      const contact = await factories.createContact({projectId, subscribed: true});
+      const template = await factories.createTemplate({projectId, type: TemplateType.HEADLESS});
+      const email = await factories.createEmail(projectId, contact.id, {
+        sourceType: EmailSourceType.WORKFLOW,
+        templateId: template.id,
+        status: EmailStatus.PENDING,
+      });
+
+      const processed = await processQueuedEmail(email.id);
+      const reservation = await prisma.reputationReservation.findUnique({where: {emailId: email.id}});
+
+      expect(processed?.status).toBe(EmailStatus.SENT);
+      expect(reservation?.status).toBe(ReputationReservationStatus.ACCEPTED);
+      expect(sendRawEmailMock).toHaveBeenCalledOnce();
+      const [dispatch] = sendRawEmailMock.mock.calls[0]!;
+      expect(dispatch.content.html).not.toContain('/unsubscribe/');
+      expect(dispatch.headers['List-Unsubscribe']).toBeUndefined();
+      expect((await ReputationControlService.getStatus(projectId)).acceptedLast24Hours).toBe(1);
+    });
+
+    it('rechecks a HEADLESS commercial workflow opt-out after it has entered the queue', async () => {
+      await enableReputationControl();
+      const contact = await factories.createContact({projectId, subscribed: true});
+      const template = await factories.createTemplate({projectId, type: TemplateType.HEADLESS});
+      const email = await factories.createEmail(projectId, contact.id, {
+        sourceType: EmailSourceType.WORKFLOW,
+        templateId: template.id,
+        status: EmailStatus.PENDING,
+      });
+      await prisma.contact.update({where: {id: contact.id}, data: {subscribed: false}});
+
+      const processed = await processQueuedEmail(email.id);
+      const reservation = await prisma.reputationReservation.findUnique({where: {emailId: email.id}});
+
+      expect(processed?.status).toBe(EmailStatus.FAILED);
+      expect(processed?.error).toBe('Contact is unsubscribed or suppressed');
+      expect(reservation?.status).toBe(ReputationReservationStatus.RELEASED);
+      expect(sendRawEmailMock).not.toHaveBeenCalled();
+    });
+
+    it('does not let a legacy campaign row marked TRANSACTIONAL bypass commercial controls', async () => {
+      await enableReputationControl();
+      const contact = await factories.createContact({projectId, subscribed: false});
+      const campaign = await factories.createCampaign({
+        projectId,
+        type: TemplateType.TRANSACTIONAL,
+        status: CampaignStatus.SENDING,
+      });
+      const email = await factories.createEmail(projectId, contact.id, {
+        sourceType: EmailSourceType.TRANSACTIONAL,
+        campaignId: campaign.id,
+        status: EmailStatus.PENDING,
+      });
+
+      const processed = await processQueuedEmail(email.id);
+      const reservation = await prisma.reputationReservation.findUnique({where: {emailId: email.id}});
+
+      expect(processed?.status).toBe(EmailStatus.FAILED);
+      expect(processed?.error).toBe('Contact is unsubscribed or suppressed');
+      expect(reservation?.status).toBe(ReputationReservationStatus.RELEASED);
+      expect(sendRawEmailMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps a genuine transactional send outside the commercial reputation reservation', async () => {
+      await enableReputationControl();
+      const contact = await factories.createContact({projectId, subscribed: false});
+      const template = await factories.createTemplate({projectId, type: TemplateType.TRANSACTIONAL});
+      const email = await factories.createEmail(projectId, contact.id, {
+        sourceType: EmailSourceType.TRANSACTIONAL,
+        templateId: template.id,
+        status: EmailStatus.PENDING,
+      });
+
+      const processed = await processQueuedEmail(email.id);
+
+      expect(processed?.status).toBe(EmailStatus.SENT);
+      expect(await prisma.reputationReservation.findUnique({where: {emailId: email.id}})).toBeNull();
+      expect(sendRawEmailMock).toHaveBeenCalledOnce();
+    });
   });
 
   describe('Email Processing', () => {
