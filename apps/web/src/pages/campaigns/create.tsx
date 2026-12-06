@@ -227,13 +227,12 @@ export default function CreateCampaignPage() {
                 <Card>
                   <CardHeader>
                     <CardTitle>Campaign type</CardTitle>
-                    <CardDescription>Transactional campaigns skip the subscription check and the footer.</CardDescription>
+                    <CardDescription>Campaigns are commercial broadcasts. Use transactional API or workflow messages for receipts and account updates.</CardDescription>
                   </CardHeader>
                   <CardContent>
                     <div className="flex flex-col gap-2">
                       {([
                         {value: TemplateType.MARKETING, label: 'Marketing', description: 'Subscribed contacts, includes unsubscribe link'},
-                        {value: TemplateType.TRANSACTIONAL, label: 'Transactional', description: 'All contacts, no subscription check or footer'},
                         {value: TemplateType.HEADLESS, label: 'Headless', description: 'Subscribed contacts, no Plunk footer'},
                       ] as const).map(({value, label, description}) => (
                         <button
@@ -342,8 +341,8 @@ export default function CreateCampaignPage() {
                       <SelectContent>
                         <SelectItemWithDescription
                           value={CampaignAudienceType.ALL}
-                          title={campaignType === TemplateType.TRANSACTIONAL ? 'All Contacts' : 'All Subscribed Contacts'}
-                          description={campaignType === TemplateType.TRANSACTIONAL ? 'Send to all contacts regardless of subscription status' : "Send to everyone who hasn't unsubscribed"}
+                          title="All Subscribed Contacts"
+                          description="Send to everyone who hasn't unsubscribed"
                         />
                         <SelectItemWithDescription
                           value={CampaignAudienceType.SEGMENT}

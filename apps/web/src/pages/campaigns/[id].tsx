@@ -374,7 +374,7 @@ export default function CampaignDetailsPage() {
           from: updated.data.from,
           fromName: updated.data.fromName || '',
           replyTo: updated.data.replyTo || '',
-          type: updated.data.type,
+          type: updated.data.type === TemplateType.TRANSACTIONAL ? TemplateType.MARKETING : updated.data.type,
           audienceType: updated.data.audienceType,
           segmentId: updated.data.segmentId || undefined,
         });
@@ -397,7 +397,9 @@ export default function CampaignDetailsPage() {
         from: campaign.data.from,
         fromName: campaign.data.fromName || '',
         replyTo: campaign.data.replyTo || '',
-        type: campaign.data.type,
+        // Older campaign rows may have been labeled transactional. They remain
+        // commercial broadcasts and are normalized when saved from the editor.
+        type: campaign.data.type === TemplateType.TRANSACTIONAL ? TemplateType.MARKETING : campaign.data.type,
         audienceType: campaign.data.audienceType,
         segmentId: campaign.data.segmentId || undefined,
       });
@@ -661,8 +663,8 @@ export default function CampaignDetailsPage() {
                     <SelectContent>
                       <SelectItemWithDescription
                         value={CampaignAudienceType.ALL}
-                        title={(editedCampaign.type ?? c.type) === TemplateType.TRANSACTIONAL ? 'All Contacts' : 'All Subscribed Contacts'}
-                        description={(editedCampaign.type ?? c.type) === TemplateType.TRANSACTIONAL ? 'Send to all contacts regardless of subscription status' : "Send to everyone who hasn't unsubscribed"}
+                        title="All Subscribed Contacts"
+                        description="Send to everyone who hasn't unsubscribed"
                       />
                       <SelectItemWithDescription
                         value={CampaignAudienceType.SEGMENT}
@@ -726,11 +728,7 @@ export default function CampaignDetailsPage() {
 
               {draftRecipientCount > 0 && (
                 <p className="text-xs text-neutral-500">
-                  Recalculated at send time. Final count may differ if contacts{' '}
-                  {(editedCampaign.type ?? c.type) === TemplateType.TRANSACTIONAL
-                    ? 'are added or removed, or segment membership changes.'
-                    : 'subscribe, unsubscribe, or segment membership changes.'
-                  }
+                  Recalculated at send time. Final count may differ if contacts subscribe, unsubscribe, or segment membership changes.
                 </p>
               )}
             </CardContent>
@@ -774,13 +772,12 @@ export default function CampaignDetailsPage() {
             <Card>
               <CardHeader>
                 <CardTitle>Campaign type</CardTitle>
-                <CardDescription>Choose how this campaign should be treated</CardDescription>
+                <CardDescription>Campaigns are commercial broadcasts. Use transactional API or workflow messages for receipts and account updates.</CardDescription>
               </CardHeader>
               <CardContent>
                 <div className="flex flex-col gap-2">
                   {([
                     {value: TemplateType.MARKETING, label: 'Marketing', description: 'Subscribed contacts, includes unsubscribe link'},
-                    {value: TemplateType.TRANSACTIONAL, label: 'Transactional', description: 'All contacts, no subscription check or footer'},
                     {value: TemplateType.HEADLESS, label: 'Headless', description: 'Subscribed contacts, no Plunk footer'},
                   ] as const).map(({value, label, description}) => (
                     <button
@@ -1028,9 +1025,7 @@ export default function CampaignDetailsPage() {
                             {draftRecipientCount === 1 ? ' recipient in ' : ' recipients in '}
                           </span>
                           {(editedCampaign.audienceType ?? c.audienceType) === CampaignAudienceType.ALL &&
-                            ((editedCampaign.type ?? c.type) === TemplateType.TRANSACTIONAL
-                              ? 'all contacts'
-                              : 'all subscribed contacts')}
+                            'all subscribed contacts'}
                           {(editedCampaign.audienceType ?? c.audienceType) === CampaignAudienceType.SEGMENT &&
                             (segments?.find(s => s.id === (editedCampaign.segmentId ?? c.segmentId))?.name ?? 'the selected segment')}
                           {(editedCampaign.audienceType ?? c.audienceType) === CampaignAudienceType.FILTERED && 'filtered contacts'}
@@ -1088,9 +1083,7 @@ export default function CampaignDetailsPage() {
                 </div>
                 <div className="mt-1 text-xs text-neutral-500">
                   {(editedCampaign.audienceType ?? c.audienceType) === CampaignAudienceType.ALL &&
-                    ((editedCampaign.type ?? c.type) === TemplateType.TRANSACTIONAL
-                      ? 'All contacts'
-                      : 'All subscribed contacts')}
+                    'All subscribed contacts'}
                   {(editedCampaign.audienceType ?? c.audienceType) === CampaignAudienceType.SEGMENT &&
                     (segments?.find(s => s.id === (editedCampaign.segmentId ?? c.segmentId))?.name ?? 'Selected segment')}
                   {(editedCampaign.audienceType ?? c.audienceType) === CampaignAudienceType.FILTERED && 'Filtered contacts'}

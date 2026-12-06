@@ -5,13 +5,35 @@ import {
   TemplateType,
   type Prisma,
 } from '@plunk/db';
+import {randomUUID} from 'node:crypto';
 
 import {prisma} from '../database/prisma.js';
+import {redis} from '../database/redis.js';
 import {HttpException} from '../exceptions/index.js';
+import {Keys} from './keys.js';
 
 const WINDOW_24_HOURS_MS = 24 * 60 * 60 * 1000;
 const WINDOW_7_DAYS_MS = 7 * WINDOW_24_HOURS_MS;
 const SES_EVENT_GRACE_MS = 15 * 60 * 1000;
+const TEST_SEND_WINDOW_MS = WINDOW_24_HOURS_MS;
+const TEST_SEND_LIMIT = 5;
+
+const RESERVE_TEST_SEND_LUA = `
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
+if redis.call('ZCARD', key) >= limit then
+  return 0
+end
+
+redis.call('ZADD', key, now, member)
+redis.call('PEXPIRE', key, window + 1000)
+return 1
+`;
 
 export const DEFAULT_REPUTATION_SETTINGS = {
   dailyLimit: 500,
@@ -69,6 +91,45 @@ export interface ReputationControlStatus {
  * locks serialize reservations across workers, campaigns, workflows and API sends.
  */
 export class ReputationControlService {
+  /**
+   * Dispatch an explicitly tagged preview under a small rolling test quota.
+   * Test mail stays outside the commercial warm-up count, but remains visible to
+   * the SES configuration set and is never allowed from a disabled project.
+   * The Redis script atomically reserves a slot across API instances. A slot is
+   * retained after an ambiguous provider error because SES may have accepted it.
+   */
+  public static async dispatchTest<T>(projectId: string, dispatch: (project: {name: string}) => Promise<T>): Promise<T> {
+    const project = await prisma.project.findUnique({
+      where: {id: projectId},
+      select: {name: true, disabled: true},
+    });
+
+    if (!project) {
+      throw new HttpException(404, 'Project not found');
+    }
+
+    if (project.disabled) {
+      throw new HttpException(403, 'Project is disabled');
+    }
+
+    const now = Date.now();
+    const reserved = await redis.eval(
+      RESERVE_TEST_SEND_LUA,
+      1,
+      Keys.Reputation.testSendQuota(projectId),
+      now,
+      TEST_SEND_WINDOW_MS,
+      TEST_SEND_LIMIT,
+      `${now}:${randomUUID()}`,
+    );
+
+    if (Number(reserved) !== 1) {
+      throw new HttpException(429, 'Campaign test send limit reached (5 per rolling 24 hours)');
+    }
+
+    return dispatch(project);
+  }
+
   private static async lockProject(tx: Transaction, projectId: string): Promise<boolean> {
     const rows = await tx.$queryRaw<Array<{id: string}>>`
       SELECT "id"

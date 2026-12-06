@@ -28,6 +28,7 @@ import {
   bodyHasListManagementLink,
   buildEmailHeaders,
   classifyEmail,
+  isCommercialEmail,
   withSourceEmail,
 } from '../services/EmailHeaderService.js';
 import {EmailService} from '../services/EmailService.js';
@@ -182,6 +183,13 @@ export async function createEmailWorker() {
         sourceType: email.sourceType,
         templateType: email.template?.type,
         campaignType: email.campaign?.type,
+        isCampaign: email.campaignId !== null,
+      });
+      const commercial = isCommercialEmail({
+        sourceType: email.sourceType,
+        templateType: email.template?.type,
+        campaignType: email.campaign?.type,
+        isCampaign: email.campaignId !== null,
       });
 
       let reputationGuardEnabled = false;
@@ -290,7 +298,7 @@ export async function createEmailWorker() {
         // Reserve project-wide capacity at the final boundary before SES. Delayed
         // messages stay pending and can still be cancelled with the native campaign UI.
         const reservation =
-          emailClass === 'marketing'
+          commercial
             ? await ReputationControlService.reserveDispatch({
                 projectId: email.projectId,
                 emailId,
@@ -331,7 +339,7 @@ export async function createEmailWorker() {
           ? 'Email no longer exists'
           : dispatchState.project.disabled
             ? 'Project is disabled'
-            : emailClass === 'marketing' && !dispatchState.contact.subscribed
+            : commercial && !dispatchState.contact.subscribed
               ? 'Contact is unsubscribed or suppressed'
               : email.campaignId && dispatchState.campaign?.status !== CampaignStatus.SENDING
                 ? `Campaign ${dispatchState.campaign?.status?.toLowerCase() || 'cancelled'}`

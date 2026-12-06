@@ -1,8 +1,10 @@
-import {beforeEach, describe, expect, it} from 'vitest';
+import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {CampaignStatus, EmailSourceType, EmailStatus, ReputationReservationStatus} from '@plunk/db';
 
+import {redis} from '../../database/redis';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {ReputationControlService} from '../ReputationControlService';
+import {Keys} from '../keys';
 
 describe('ReputationControlService', () => {
   const prisma = getPrismaClient();
@@ -20,6 +22,32 @@ describe('ReputationControlService', () => {
         batchIntervalMinutes: 60,
       },
     });
+  });
+
+  it('atomically limits campaign previews to five per rolling 24 hours without consuming warm-up capacity', async () => {
+    const send = vi.fn(async () => 'ses-preview');
+    const results = await Promise.allSettled(
+      Array.from({length: 8}, () => ReputationControlService.dispatchTest(projectId, send)),
+    );
+
+    expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(5);
+    expect(results.filter(result => result.status === 'rejected')).toHaveLength(3);
+    expect(send).toHaveBeenCalledTimes(5);
+    expect(await redis.zcard(Keys.Reputation.testSendQuota(projectId))).toBe(5);
+
+    const status = await ReputationControlService.getStatus(projectId);
+    expect(status.acceptedLast24Hours).toBe(0);
+    expect(status.remainingCapacity).toBe(500);
+  });
+
+  it('refuses preview dispatch from a disabled project before reserving a test slot', async () => {
+    await prisma.project.update({where: {id: projectId}, data: {disabled: true}});
+    const send = vi.fn(async () => 'ses-preview');
+
+    await expect(ReputationControlService.dispatchTest(projectId, send)).rejects.toMatchObject({code: 403});
+
+    expect(send).not.toHaveBeenCalled();
+    expect(await redis.exists(Keys.Reputation.testSendQuota(projectId))).toBe(0);
   });
 
   it('serializes campaign reservations so simultaneous campaigns share one project cap', async () => {

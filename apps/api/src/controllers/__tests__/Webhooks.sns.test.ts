@@ -338,7 +338,7 @@ describe('Webhooks - SES event notifications', () => {
       expect(captured.status).toBe(404);
     });
 
-    it('acknowledges only tagged, untracked Plunk preview Send and Delivery events', async () => {
+    it('acknowledges all tagged, untracked Plunk preview events', async () => {
       const previewEvent = (eventType: string) => ({
         eventType,
         mail: {
@@ -350,6 +350,10 @@ describe('Webhooks - SES event notifications', () => {
 
       expect((await post(previewEvent('Send'))).status).toBe(200);
       expect((await post(previewEvent('Delivery'))).status).toBe(200);
+      expect((await post(previewEvent('Open'))).status).toBe(200);
+      expect((await post(previewEvent('Click'))).status).toBe(200);
+      expect((await post(previewEvent('Bounce'))).status).toBe(200);
+      expect((await post(previewEvent('Complaint'))).status).toBe(200);
 
       // A missing database row is still an error for ordinary, untagged SES events.
       expect((await post(notification('Send', 'ses-unmatched-send'))).status).toBe(404);

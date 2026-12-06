@@ -2,7 +2,13 @@ import {EmailSourceType} from '@plunk/db';
 import {describe, expect, it} from 'vitest';
 
 import {API_URI} from '../../app/constants';
-import {bodyHasListManagementLink, buildEmailHeaders, classifyEmail, withSourceEmail} from '../EmailHeaderService';
+import {
+  bodyHasListManagementLink,
+  buildEmailHeaders,
+  classifyEmail,
+  isCommercialEmail,
+  withSourceEmail,
+} from '../EmailHeaderService';
 
 describe('bodyHasListManagementLink', () => {
   it('detects an unsubscribe link for the contact', () => {
@@ -49,6 +55,41 @@ describe('classifyEmail', () => {
 
   it('treats a MARKETING template as marketing', () => {
     expect(classifyEmail({sourceType: EmailSourceType.CAMPAIGN, campaignType: 'MARKETING'})).toBe('marketing');
+  });
+});
+
+describe('isCommercialEmail', () => {
+  it('treats HEADLESS campaigns and workflows as commercial regardless of presentation class', () => {
+    expect(isCommercialEmail({sourceType: EmailSourceType.CAMPAIGN, campaignType: 'HEADLESS'})).toBe(true);
+    expect(isCommercialEmail({sourceType: EmailSourceType.WORKFLOW, templateType: 'HEADLESS'})).toBe(true);
+  });
+
+  it('treats a HEADLESS template sent through the transactional endpoint as commercial', () => {
+    expect(isCommercialEmail({sourceType: EmailSourceType.TRANSACTIONAL, templateType: 'HEADLESS'})).toBe(true);
+  });
+
+  it('treats a persisted campaign as commercial even if its source row says transactional', () => {
+    expect(
+      isCommercialEmail({
+        sourceType: EmailSourceType.TRANSACTIONAL,
+        campaignType: 'TRANSACTIONAL',
+        isCampaign: true,
+      }),
+    ).toBe(true);
+    expect(
+      classifyEmail({
+        sourceType: EmailSourceType.TRANSACTIONAL,
+        campaignType: 'TRANSACTIONAL',
+        isCampaign: true,
+      }),
+    ).toBe('marketing');
+  });
+
+  it('keeps server-classified transactional mail outside the commercial limit', () => {
+    expect(
+      isCommercialEmail({sourceType: EmailSourceType.TRANSACTIONAL, templateType: 'TRANSACTIONAL'}),
+    ).toBe(false);
+    expect(isCommercialEmail({sourceType: EmailSourceType.TRANSACTIONAL})).toBe(false);
   });
 });
 

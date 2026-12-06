@@ -38,17 +38,52 @@ export function classifyEmail(params: {
   sourceType: EmailSourceType;
   templateType?: TemplateType | null;
   campaignType?: TemplateType | null;
+  isCampaign?: boolean;
 }): EmailClass {
   if (params.templateType === 'HEADLESS' || params.campaignType === 'HEADLESS') {
     return 'headless';
   }
-  if (params.templateType === 'MARKETING' || params.campaignType === 'MARKETING') {
+  if (
+    params.isCampaign ||
+    params.sourceType === EmailSourceType.CAMPAIGN ||
+    params.templateType === 'MARKETING' ||
+    params.campaignType === 'MARKETING'
+  ) {
     return 'marketing';
   }
   if (params.sourceType === EmailSourceType.TRANSACTIONAL) {
     return 'transactional';
   }
   return 'marketing';
+}
+
+/**
+ * Whether a persisted outbound message is commercial for reputation and opt-out
+ * enforcement. Formatting class and commercial intent are separate: HEADLESS
+ * suppresses Plunk's footer, but does not turn a campaign or workflow into a
+ * transactional message. The source/type values come from server-side database
+ * rows; caller-supplied message headers are deliberately not consulted here.
+ */
+export function isCommercialEmail(params: {
+  sourceType: EmailSourceType;
+  templateType?: TemplateType | null;
+  campaignType?: TemplateType | null;
+  isCampaign?: boolean;
+}): boolean {
+  if (
+    params.isCampaign ||
+    params.sourceType === EmailSourceType.CAMPAIGN ||
+    params.sourceType === EmailSourceType.WORKFLOW
+  ) {
+    return true;
+  }
+
+  return (
+    params.templateType === 'MARKETING' ||
+    params.templateType === 'HEADLESS' ||
+    params.campaignType === 'MARKETING' ||
+    params.campaignType === 'HEADLESS'
+  );
 }
 
 /**

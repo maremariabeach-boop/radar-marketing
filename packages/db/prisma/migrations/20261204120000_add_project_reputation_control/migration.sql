@@ -1,3 +1,7 @@
+-- Keep the DDL and scoped seed atomic. PostgreSQL rolls the full migration back
+-- if any statement fails, allowing Prisma to retry the unapplied migration cleanly.
+BEGIN;
+
 CREATE TYPE "ReputationReservationStatus" AS ENUM ('RESERVED', 'ACCEPTED', 'UNKNOWN', 'RELEASED');
 
 CREATE TABLE "project_reputation_controls" (
@@ -98,3 +102,5 @@ WHERE EXISTS (
     SELECT 1 FROM "projects" WHERE "id" = '0a4f5666-edf1-4112-84e2-c55ef824dd19'
 )
 ON CONFLICT ("projectId") DO NOTHING;
+
+COMMIT;

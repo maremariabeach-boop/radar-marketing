@@ -357,11 +357,11 @@ export class Webhooks {
         const testTag = body.mail?.tags?.['plunk-test'];
         const isUntrackedPlunkTest = Array.isArray(testTag) && testTag.includes('true');
 
-        // Campaign previews are deliberately sent without tracking or an Email row. SES still
-        // publishes Send and Delivery for the preview; acknowledge those tagged events so SNS
-        // does not retry them. Matched campaign/transactional events continue through the
-        // normal path below, and unknown untagged message IDs keep their existing 404 behavior.
-        if (isUntrackedPlunkTest && (eventType === 'Send' || eventType === 'Delivery')) {
+        // Campaign previews have an explicit SES test tag but no recipient Email row. They
+        // use the normal tracked configuration set so provider reputation metrics include
+        // them; acknowledge every tagged event so SNS does not retry opens/clicks/bounces.
+        // Matched messages and unknown untagged IDs keep their normal processing behavior.
+        if (isUntrackedPlunkTest) {
           signale.info(`[WEBHOOK] Acknowledged ${eventType} event for an untracked Plunk test email`);
           return res.status(200).json({success: true, ignored: true});
         }
