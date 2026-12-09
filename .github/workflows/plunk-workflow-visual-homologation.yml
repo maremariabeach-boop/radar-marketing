@@ -149,7 +149,7 @@ jobs:
             await page.waitForURL('**/onboarding', {timeout: 30000});
             await page.goto(dashboard + '/workflows', {waitUntil: 'domcontentloaded'});
             await page.getByRole('heading', {name: 'Workflows', exact: true}).waitFor();
-            await page.getByRole('button', {name: 'Create workflow', exact: true}).click();
+            await page.getByRole('button', {name: 'Create workflow', exact: true}).last().click();
             const createDialog = page.getByRole('dialog');
             await createDialog.getByLabel('Name').fill('Boas-vindas | PROMO20');
             await createDialog.getByLabel('Description').fill('Visual CI only; disabled test workflow.');
