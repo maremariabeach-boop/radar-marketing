@@ -10,7 +10,7 @@
  * doing before this logic is next changed.
  */
 
-import {CampaignStatus, EmailStatus} from '@plunk/db';
+import {CampaignStatus, EmailStatus, WorkflowExecutionStatus} from '@plunk/db';
 import {isMailboxSimulatorAddress} from '@plunk/shared';
 import type {SendEmailJobData} from '@plunk/types';
 import {DelayedError, type Job, Worker} from 'bullmq';
@@ -41,9 +41,16 @@ import {getSendingQuota, sendRawEmail} from '../services/SESService.js';
 
 const REPUTATION_RECHECK_DELAY_MS = 5 * 60 * 1000;
 
-async function deferEmailForReputation(job: Job<SendEmailJobData>, emailId: string): Promise<never> {
+async function deferEmailForReputation(
+  job: Job<SendEmailJobData>,
+  emailId: string,
+  retryAt?: Date,
+): Promise<never> {
   await prisma.email.updateMany({where: {id: emailId, status: EmailStatus.SENDING}, data: {status: EmailStatus.PENDING}});
-  await job.moveToDelayed(Date.now() + REPUTATION_RECHECK_DELAY_MS, job.token);
+  await job.moveToDelayed(
+    Math.max(Date.now() + 1, retryAt?.getTime() ?? Date.now() + REPUTATION_RECHECK_DELAY_MS),
+    job.token,
+  );
   throw new DelayedError();
 }
 
@@ -309,7 +316,7 @@ export async function createEmailWorker() {
         if (reservation.enabled && !reservation.allowed) {
           if (reservation.defer !== false) {
             signale.warn(`[EMAIL-PROCESSOR] Deferring email ${emailId}: ${reservation.reason}`);
-            await deferEmailForReputation(job, emailId);
+            await deferEmailForReputation(job, emailId, reservation.retryAt);
           }
 
           await prisma.email.update({
@@ -324,8 +331,11 @@ export async function createEmailWorker() {
         }
 
         // Revalidate at the final send boundary. This catches an opt-out, project
-        // disable or campaign cancellation that happened while this job rendered
+        // disable, workflow cancellation/failure or campaign cancellation while this job rendered
         // the message or waited in the worker. Release a held slot before stopping.
+        // COMPLETED/EXITED can have a final email queued normally. Cancellation
+        // and failure stop already-created emails. Fresh payment/offer decisions
+        // still need to be supplied by the Radar bridge.
         const dispatchState = await prisma.email.findUnique({
           where: {id: emailId},
           select: {
@@ -333,6 +343,7 @@ export async function createEmailWorker() {
             contact: {select: {subscribed: true}},
             project: {select: {disabled: true}},
             campaign: {select: {status: true}},
+            workflowExecution: {select: {status: true}},
           },
         });
         const dispatchBlockReason = !dispatchState
@@ -341,11 +352,16 @@ export async function createEmailWorker() {
             ? 'Project is disabled'
             : commercial && !dispatchState.contact.subscribed
               ? 'Contact is unsubscribed or suppressed'
-              : email.campaignId && dispatchState.campaign?.status !== CampaignStatus.SENDING
-                ? `Campaign ${dispatchState.campaign?.status?.toLowerCase() || 'cancelled'}`
-                : dispatchState.status !== EmailStatus.SENDING
-                  ? 'Email is no longer pending dispatch'
-                  : null;
+              : email.workflowExecutionId &&
+                  (!dispatchState.workflowExecution ||
+                    dispatchState.workflowExecution.status === WorkflowExecutionStatus.CANCELLED ||
+                    dispatchState.workflowExecution.status === WorkflowExecutionStatus.FAILED)
+                ? `Workflow execution ${dispatchState.workflowExecution?.status.toLowerCase() || 'unavailable'}`
+                : email.campaignId && dispatchState.campaign?.status !== CampaignStatus.SENDING
+                  ? `Campaign ${dispatchState.campaign?.status?.toLowerCase() || 'cancelled'}`
+                  : dispatchState.status !== EmailStatus.SENDING
+                    ? 'Email is no longer pending dispatch'
+                    : null;
 
         if (dispatchBlockReason) {
           await prisma.email.updateMany({

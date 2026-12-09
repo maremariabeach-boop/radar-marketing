@@ -168,8 +168,19 @@
     "Entrada nativa Plunk por cadastro popup com consentimento e deduplicação atômica",
     "Relógio absoluto do Radar ligado às etapas nativas, com eventos duráveis e correlação à execução",
     "Saída/cancelamento por compra confirmada e revalidação financeira no despacho",
-    "Reutilização do gate de lotes 100/60 para WORKFLOW, além da reserva global de 500/24h já existente",
+    "Publicação futura do gate compartilhado100/60 implementado e testado localmente, sem alteração de configurações",
     "Tratamento de rodapé automático para evitar duplicidade na compilação",
     "Confirmação da regra de primeira compra no cupom Yampi"
-  ]
+  ],
+  "implementationStatus": {
+    "radarAdapter": "local_tested_disconnected",
+    "nativeSharedBatchGate": "local_tested_not_deployed",
+    "nativeFinalExecutionCancellation": "local_tested_not_deployed",
+    "nativePaymentAndOfferFinalRevalidation": "not_wired",
+    "tests": {
+      "radar": 113,
+      "plunk": 35,
+      "actualPostgresOutboxChecks": 6
+    }
+  }
 }

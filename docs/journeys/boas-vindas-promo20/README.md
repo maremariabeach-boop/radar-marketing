@@ -1,5 +1,7 @@
 # Boas-vindas | PROMO20 — rascunho local
 
+Atualização da integração operacional: consulte [OPERACIONAL.md](OPERACIONAL.md). O diagnóstico abaixo documenta o rascunho inicial; os patches posteriores e suas validações estão separados naquele relatório.
+
 Preparação de 09/12/2026, na branch isolada `codex/welcome-promo20-draft`, baseada no commit homologado `bb97170054888687cceeee3d0b82adfd89abf600`. Nenhum código de aplicação foi alterado. Nenhuma automação, campanha ou template foi criado em produção. O projeto original deve permanecer `disabled=true`, `disabledReason=EMAIL_REPUTATION`.
 
 Abra [preview.html](preview.html) para revisar os quatro HTMLs. O seletor desktop/mobile altera somente a prévia local. O link de descadastro é uma variável nativa não resolvida, não um endereço estático. Não há rotina de envio ou upload neste pacote. Os JSONs descrevem o rascunho; **não são payloads importáveis pela API do Plunk**.

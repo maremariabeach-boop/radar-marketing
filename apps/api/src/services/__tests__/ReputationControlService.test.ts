@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {CampaignStatus, EmailSourceType, EmailStatus, ReputationReservationStatus} from '@plunk/db';
 
@@ -234,4 +235,160 @@ describe('ReputationControlService', () => {
     expect(status.campaignAudienceReserved).toBe(0);
     expect(run).toMatchObject({active: false, remainingRecipients: 0, cancelledRecipients: 12});
   });
+
+  it('shares one 100-recipient batch between a campaign and workflow under concurrent reservations', async () => {
+    const contact = await factories.createContact({projectId});
+    const now = new Date();
+    const batchId = `global-v1:${String(now.getTime()).padStart(16, '0')}:${randomUUID()}`;
+    const previous = Array.from({length: 99}, () => ({id: randomUUID()}));
+    await prisma.email.createMany({
+      data: previous.map(({id}) => ({
+        id,
+        projectId,
+        contactId: contact.id,
+        subject: 'Isolated batch test',
+        body: '<p>Test</p>',
+        from: 'test@example.com',
+        sourceType: EmailSourceType.WORKFLOW,
+        status: EmailStatus.SENT,
+        sentAt: now,
+      })),
+    });
+    await prisma.reputationReservation.createMany({
+      data: previous.map(({id}) => ({
+        projectId,
+        emailId: id,
+        batchId,
+        status: ReputationReservationStatus.ACCEPTED,
+        reservedAt: now,
+        acceptedAt: now,
+        snsEventAt: now,
+      })),
+    });
+    const campaign = await factories.createCampaign({projectId, status: CampaignStatus.SENDING});
+    await ReputationControlService.reserveCampaign(projectId, campaign.id, 1);
+    const campaignEmail = await factories.createEmail(projectId, contact.id, {campaignId: campaign.id});
+    const workflowEmail = await factories.createEmail(projectId, contact.id, {sourceType: EmailSourceType.WORKFLOW});
+    const results = await Promise.all([
+      ReputationControlService.reserveDispatch({projectId, emailId: campaignEmail.id, campaignId: campaign.id}),
+      ReputationControlService.reserveDispatch({projectId, emailId: workflowEmail.id, campaignId: null}),
+    ]);
+    expect(results.filter(result => result.allowed)).toHaveLength(1);
+    expect(results.filter(result => !result.allowed)).toHaveLength(1);
+    expect(results.find(result => !result.allowed)).toMatchObject({
+      defer: true,
+      retryAt: new Date(now.getTime() + 60 * 60 * 1000),
+    });
+    expect(await prisma.reputationReservation.count({where: {projectId, batchId}})).toBe(100);
+    expect((await ReputationControlService.getSettings(projectId))?.paused).toBe(false);
+  });
+
+  it('opens the next global batch exactly after 60 minutes without calendar-day reset', async () => {
+    await prisma.projectReputationControl.update({where: {projectId}, data: {batchSize: 2}});
+    const contact = await factories.createContact({projectId});
+    const emails = await Promise.all(Array.from({length: 3}, () => factories.createEmail(projectId, contact.id)));
+    const startedAt = new Date();
+    vi.useFakeTimers({toFake: ['Date']});
+    vi.setSystemTime(startedAt);
+    for (const email of emails.slice(0, 2)) {
+      expect(
+        (await ReputationControlService.reserveDispatch({projectId, emailId: email.id, campaignId: null})).allowed,
+      ).toBe(true);
+      await ReputationControlService.recordSesEvent(email.id);
+    }
+    const firstBatch = (await prisma.reputationReservation.findUnique({where: {emailId: emails[0]!.id}}))!.batchId;
+    vi.setSystemTime(new Date(startedAt.getTime() + 60 * 60 * 1000 - 1));
+    expect(
+      await ReputationControlService.reserveDispatch({projectId, emailId: emails[2]!.id, campaignId: null}),
+    ).toMatchObject({
+      allowed: false,
+      defer: true,
+      retryAt: new Date(startedAt.getTime() + 60 * 60 * 1000),
+    });
+    vi.setSystemTime(new Date(startedAt.getTime() + 60 * 60 * 1000));
+    expect(
+      (await ReputationControlService.reserveDispatch({projectId, emailId: emails[2]!.id, campaignId: null})).allowed,
+    ).toBe(true);
+    expect((await prisma.reputationReservation.findUnique({where: {emailId: emails[2]!.id}}))!.batchId).not.toBe(
+      firstBatch,
+    );
+    expect((await ReputationControlService.getStatus(projectId)).remainingCapacity).toBe(497);
+  });
+
+  it('releases batch capacity before dispatch but retains a slot with an unknown outcome', async () => {
+    await prisma.projectReputationControl.update({where: {projectId}, data: {batchSize: 1}});
+    const contact = await factories.createContact({projectId});
+    const emails = await Promise.all(Array.from({length: 3}, () => factories.createEmail(projectId, contact.id)));
+    expect(
+      (await ReputationControlService.reserveDispatch({projectId, emailId: emails[0]!.id, campaignId: null})).allowed,
+    ).toBe(true);
+    await ReputationControlService.releaseDispatch(emails[0]!.id);
+    expect(
+      (await ReputationControlService.reserveDispatch({projectId, emailId: emails[1]!.id, campaignId: null})).allowed,
+    ).toBe(true);
+    await ReputationControlService.markUnknown(emails[1]!.id);
+    expect(
+      await ReputationControlService.reserveDispatch({projectId, emailId: emails[2]!.id, campaignId: null}),
+    ).toMatchObject({allowed: false, defer: true});
+    expect((await ReputationControlService.getStatus(projectId)).unknownOutcomes).toBe(1);
+  });
+
+  it('counts recent legacy batchId=null attempts and keeps aged UNKNOWN in the daily capacity', async () => {
+    await prisma.projectReputationControl.update({where: {projectId}, data: {batchSize: 2}});
+    const contact = await factories.createContact({projectId});
+    const emails = await Promise.all(Array.from({length: 3}, () => factories.createEmail(projectId, contact.id)));
+    const now = new Date();
+    await prisma.reputationReservation.createMany({
+      data: [
+        {
+          projectId,
+          emailId: emails[0]!.id,
+          batchId: null,
+          status: ReputationReservationStatus.UNKNOWN,
+          reservedAt: now,
+        },
+        {
+          projectId,
+          emailId: emails[1]!.id,
+          batchId: null,
+          status: ReputationReservationStatus.ACCEPTED,
+          reservedAt: now,
+          acceptedAt: now,
+          snsEventAt: now,
+        },
+      ],
+    });
+    expect(
+      await ReputationControlService.reserveDispatch({projectId, emailId: emails[2]!.id, campaignId: null}),
+    ).toMatchObject({allowed: false, defer: true});
+    await prisma.reputationReservation.update({
+      where: {emailId: emails[0]!.id},
+      data: {reservedAt: new Date(now.getTime() - 61 * 60 * 1000)},
+    });
+    expect(
+      (await ReputationControlService.reserveDispatch({projectId, emailId: emails[2]!.id, campaignId: null})).allowed,
+    ).toBe(true);
+    const status = await ReputationControlService.getStatus(projectId);
+    expect(status.unknownOutcomes).toBe(1);
+    expect(status.remainingCapacity).toBe(497);
+  });
+
+  it('expires a legacy batch slot exactly at 60 minutes while retaining its unknown daily capacity', async () => {
+    await prisma.projectReputationControl.update({where: {projectId}, data: {batchSize: 1}});
+    const contact = await factories.createContact({projectId});
+    const legacyEmail = await factories.createEmail(projectId, contact.id);
+    const nextEmail = await factories.createEmail(projectId, contact.id);
+    const now = new Date();
+    vi.useFakeTimers({toFake: ['Date']});
+    vi.setSystemTime(now);
+    await prisma.reputationReservation.create({data: {
+      projectId, emailId: legacyEmail.id, batchId: null, status: ReputationReservationStatus.UNKNOWN,
+      reservedAt: new Date(now.getTime() - 60 * 60 * 1000),
+    }});
+    expect((await ReputationControlService.reserveDispatch({projectId, emailId: nextEmail.id, campaignId: null})).allowed).toBe(true);
+    const reservation = await prisma.reputationReservation.findUnique({where: {emailId: nextEmail.id}});
+    expect(reservation?.batchId).toContain(String(now.getTime()).padStart(16, '0'));
+    expect((await ReputationControlService.getStatus(projectId)).remainingCapacity).toBe(498);
+  });
+
 });

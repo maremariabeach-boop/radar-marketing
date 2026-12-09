@@ -17,6 +17,7 @@ const WINDOW_7_DAYS_MS = 7 * WINDOW_24_HOURS_MS;
 const SES_EVENT_GRACE_MS = 15 * 60 * 1000;
 const TEST_SEND_WINDOW_MS = WINDOW_24_HOURS_MS;
 const TEST_SEND_LIMIT = 5;
+const COMMERCIAL_BATCH_PREFIX = 'global-v1:';
 
 const RESERVE_TEST_SEND_LUA = `
 local key = KEYS[1]
@@ -472,7 +473,7 @@ export class ReputationControlService {
     projectId: string;
     emailId: string;
     campaignId: string | null;
-  }): Promise<{enabled: boolean; allowed: boolean; defer?: boolean; reason?: string}> {
+  }): Promise<{enabled: boolean; allowed: boolean; defer?: boolean; reason?: string; retryAt?: Date}> {
     return prisma.$transaction(async tx => {
       if (!(await this.lockProject(tx, params.projectId))) {
         return {enabled: false, allowed: true};
@@ -563,6 +564,18 @@ export class ReputationControlService {
         };
       }
 
+      // Shared final-boundary gate: campaign scheduling alone cannot constrain workflows.
+      const batch = await this.reserveCommercialBatchSlot(tx, params.projectId, control, now);
+      if (!batch.batchId) {
+        return {
+          enabled: true,
+          allowed: false,
+          defer: true,
+          retryAt: batch.retryAt,
+          reason: 'O lote comercial global atingiu sua capacidade; aguardando o intervalo entre lotes.',
+        };
+      }
+
       let campaignId: string | null = null;
       if (params.campaignId) {
         const run = campaignRun;
@@ -592,6 +605,7 @@ export class ReputationControlService {
           data: {
             projectId: params.projectId,
             campaignId,
+            batchId: batch.batchId,
             status: ReputationReservationStatus.RESERVED,
             reservedAt: now,
             acceptedAt: null,
@@ -604,6 +618,7 @@ export class ReputationControlService {
             emailId: params.emailId,
             projectId: params.projectId,
             campaignId,
+            batchId: batch.batchId,
             status: ReputationReservationStatus.RESERVED,
             reservedAt: now,
           },
@@ -612,6 +627,69 @@ export class ReputationControlService {
 
       return {enabled: true, allowed: true};
     });
+  }
+
+  /**
+   * Reuses the reservation ledger and caller's project row lock. A versioned
+   * batch id carries its stable opening time through release/retry/reconciliation.
+   * There is no independent counter, Redis limiter or migration.
+   */
+  private static async reserveCommercialBatchSlot(
+    tx: Transaction,
+    projectId: string,
+    control: {batchSize: number; batchIntervalMinutes: number},
+    now: Date,
+  ): Promise<{batchId?: string; retryAt?: Date}> {
+    const intervalMs = control.batchIntervalMinutes * 60 * 1000;
+    const recentCutoff = new Date(now.getTime() - intervalMs);
+    const heldStatuses = [
+      ReputationReservationStatus.RESERVED,
+      ReputationReservationStatus.ACCEPTED,
+      ReputationReservationStatus.UNKNOWN,
+    ];
+    const latestBatch = await tx.reputationReservation.findFirst({
+      where: {projectId, batchId: {startsWith: COMMERCIAL_BATCH_PREFIX}},
+      orderBy: {batchId: 'desc'},
+      select: {batchId: true},
+    });
+
+    // Legacy workers did not stamp batchId. Count their recent attempts too,
+    // and require a full interval after the latest legacy attempt before opening
+    // another batch. Older UNKNOWN rows still hold daily capacity via readUsage.
+    const legacy = await tx.reputationReservation.findMany({
+      where: {
+        projectId,
+        status: {in: heldStatuses},
+        AND: [
+          {OR: [{batchId: null}, {batchId: {not: {startsWith: COMMERCIAL_BATCH_PREFIX}}}]},
+          {OR: [{reservedAt: {gt: recentCutoff}}, {acceptedAt: {gt: recentCutoff}}]},
+        ],
+      },
+      select: {reservedAt: true, acceptedAt: true},
+    });
+    const legacyStart = legacy.reduce(
+      (latest, row) => Math.max(latest, row.reservedAt.getTime(), row.acceptedAt?.getTime() || 0),
+      0,
+    );
+    const encodedStart = latestBatch?.batchId?.slice(COMMERCIAL_BATCH_PREFIX.length).split(':')[0];
+    const existingStart = encodedStart ? Number(encodedStart) : 0;
+    const existingEnd = existingStart ? Math.max(existingStart + intervalMs, legacyStart + intervalMs) : 0;
+    const reuseBatch = Boolean(latestBatch?.batchId && existingEnd > now.getTime());
+    const startsAt = reuseBatch ? existingStart : legacyStart || now.getTime();
+    const currentBatchCount = reuseBatch
+      ? await tx.reputationReservation.count({
+          where: {projectId, batchId: latestBatch!.batchId, status: {in: heldStatuses}},
+        })
+      : 0;
+
+    if (currentBatchCount + legacy.length >= control.batchSize) {
+      return {retryAt: new Date(Math.max(startsAt + intervalMs, legacyStart + intervalMs))};
+    }
+    return {
+      batchId: reuseBatch
+        ? latestBatch!.batchId!
+        : `${COMMERCIAL_BATCH_PREFIX}${String(startsAt).padStart(16, '0')}:${randomUUID()}`,
+    };
   }
 
   public static async markAccepted(emailId: string, acceptedAt = new Date()): Promise<void> {
