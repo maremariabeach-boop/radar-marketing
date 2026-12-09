@@ -90,7 +90,7 @@ jobs:
 
       - name: Build API and dashboard workspace dependencies
         working-directory: plunk
-        run: yarn turbo build --filter=api... --filter=web...
+        run: yarn turbo build --filter=api... --filter=web^...
 
       - name: Start isolated Plunk API
         working-directory: plunk
