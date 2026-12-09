@@ -76,6 +76,8 @@ jobs:
           corepack enable
           corepack prepare yarn@4.9.1 --activate
           yarn install --immutable
+      - name: Generate Prisma client
+        run: yarn workspace @plunk/db db:generate
       - name: Run tests with disposable PostgreSQL and Redis
         run: yarn test:run --maxWorkers=2 --hookTimeout=120000
       - name: Build the Railway Docker image locally
