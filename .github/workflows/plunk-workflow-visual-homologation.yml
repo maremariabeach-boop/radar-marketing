@@ -1,0 +1,238 @@
+name: Plunk isolated workflow editor visual check
+
+on:
+  push:
+    branches:
+      - codex/plunk-workflow-visual
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-editor-visual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: visual-test-only
+          POSTGRES_DB: plunk_visual_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d plunk_visual_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      NODE_ENV: development
+      PORT: 18080
+      API_URI: http://localhost:18080
+      DASHBOARD_URI: http://localhost:3000
+      LANDING_URI: http://localhost:4000
+      WIKI_URI: http://localhost:1000
+      DATABASE_URL: postgresql://postgres:visual-test-only@127.0.0.1:5432/plunk_visual_test
+      DIRECT_DATABASE_URL: postgresql://postgres:visual-test-only@127.0.0.1:5432/plunk_visual_test
+      REDIS_URL: redis://127.0.0.1:6379
+      JWT_SECRET: isolated-visual-test-secret-only
+      DISABLE_SIGNUPS: 'false'
+      VERIFY_EMAIL_ON_SIGNUP: 'false'
+      AWS_SES_REGION: us-east-1
+      AWS_SES_ACCESS_KEY_ID: fake-visual-test-access-key
+      AWS_SES_SECRET_ACCESS_KEY: fake-visual-test-secret-key
+      AWS_ACCESS_KEY_ID: fake-visual-test-access-key
+      AWS_SECRET_ACCESS_KEY: fake-visual-test-secret-key
+      AWS_SESSION_TOKEN: fake-visual-test-session-token
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_ENDPOINT_URL: http://127.0.0.1:1
+      AWS_ENDPOINT_URL_SES: http://127.0.0.1:1
+      AWS_ENDPOINT_URL_S3: http://127.0.0.1:1
+      NEXT_PUBLIC_API_URI: http://localhost:18080
+      NEXT_PUBLIC_DASHBOARD_URI: http://localhost:3000
+    steps:
+      - name: Checkout visual-check workflow branch
+        uses: actions/checkout@v4
+
+      - name: Checkout Plunk PR #4 candidate
+        uses: actions/checkout@v4
+        with:
+          ref: bea4c7227f08cf01b8545be73d1fb83acf67f9a5
+          path: plunk
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install locked Plunk dependencies
+        working-directory: plunk
+        run: |
+          corepack enable
+          corepack prepare yarn@4.9.1 --activate
+          yarn install --immutable
+
+      - name: Generate Prisma client and initialize disposable database
+        working-directory: plunk
+        run: |
+          yarn workspace @plunk/db db:generate
+          yarn workspace @plunk/db migrate:prod
+
+      - name: Start isolated Plunk API
+        working-directory: plunk
+        run: |
+          nohup yarn workspace @plunk/api dev:server > "$RUNNER_TEMP/plunk-api.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/plunk-api.pid"
+          for attempt in $(seq 1 60); do
+            if curl --silent --fail http://localhost:18080/config > /dev/null; then
+              echo "API is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          tail -n 120 "$RUNNER_TEMP/plunk-api.log"
+          exit 1
+
+      - name: Start isolated Plunk dashboard
+        working-directory: plunk
+        run: |
+          nohup yarn workspace web dev > "$RUNNER_TEMP/plunk-web.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/plunk-web.pid"
+          for attempt in $(seq 1 90); do
+            if curl --silent --fail http://localhost:3000/auth/signup > /dev/null; then
+              echo "Dashboard is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          tail -n 120 "$RUNNER_TEMP/plunk-web.log"
+          exit 1
+
+      - name: Install ephemeral Playwright CLI and Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/playwright-cli" @playwright/cli playwright
+          "$RUNNER_TEMP/playwright-cli/node_modules/.bin/playwright" install chromium
+
+      - name: Create test project and configure PROMO20 delays in the native editor
+        working-directory: plunk
+        env:
+          PLAYWRIGHT_CLI_SESSION: promo20-visual
+        run: |
+          mkdir -p output/playwright
+          cat > "$RUNNER_TEMP/plunk-workflow-visual.js" <<'PLAYWRIGHT'
+          async page => {
+            const assert = (condition, message) => { if (!condition) throw new Error(message); };
+            const output = 'output/playwright';
+            const dashboard = 'http://localhost:3000';
+            await page.setViewportSize({width: 1440, height: 1000});
+            await page.goto(dashboard + '/auth/signup', {waitUntil: 'domcontentloaded'});
+            await page.getByLabel('Email').fill('promo20-visual-ci@example.invalid');
+            await page.getByLabel('Password').fill('VisualOnly-CI-2026!');
+            await page.getByRole('button', {name: 'Create account', exact: true}).click();
+            await page.waitForURL('**/projects/create', {timeout: 30000});
+            await page.getByLabel('Project name').fill('Plunk visual CI — PROMO20');
+            await page.getByRole('button', {name: 'Create project', exact: true}).click();
+            await page.waitForURL('**/onboarding', {timeout: 30000});
+            await page.goto(dashboard + '/workflows', {waitUntil: 'domcontentloaded'});
+            await page.getByRole('heading', {name: 'Workflows', exact: true}).waitFor();
+            await page.getByRole('button', {name: 'Create workflow', exact: true}).click();
+            const createDialog = page.getByRole('dialog');
+            await createDialog.getByLabel('Name').fill('Boas-vindas | PROMO20');
+            await createDialog.getByLabel('Description').fill('Visual CI only; disabled test workflow.');
+            await createDialog.getByLabel('Trigger event').fill('radar.welcome.promo20.enrolled.v1');
+            await createDialog.getByRole('button', {name: 'Create Workflow', exact: true}).click();
+            await page.waitForURL(/\/workflows\/[^/]+$/, {timeout: 30000});
+            const workflowUrl = page.url();
+            await page.locator('.react-flow__node-custom').first().waitFor({timeout: 30000});
+            assert((await page.getByText('radar.welcome.promo20.enrolled.v1').count()) > 0, 'PROMO20 trigger event not visible');
+
+            const addDelay = async hours => {
+              await page.locator('.react-flow__node-addStep').last().click();
+              await page.getByRole('dialog').getByRole('button', {name: 'Delay', exact: true}).click();
+              const amount = page.locator('#editDelayAmount');
+              await amount.waitFor({timeout: 15000});
+              await page.locator('#editStepName').fill('PROMO20 +' + hours + 'h desde cadastro');
+              await amount.fill(String(hours));
+              await page.locator('#editDelayUnit').click();
+              await page.getByRole('option', {name: 'Hours', exact: true}).click();
+              await page.locator('#editDelayAnchor').click();
+              await page.getByRole('option', {name: 'Original signup', exact: true}).click();
+              await page.screenshot({path: output + '/promo20-delay-' + hours + 'h.png'});
+              await page.getByRole('button', {name: 'Save Changes', exact: true}).click();
+              await amount.waitFor({state: 'detached', timeout: 15000});
+              await page.waitForTimeout(500);
+            };
+
+            for (const hours of [24, 72, 120]) await addDelay(hours);
+            await page.screenshot({path: output + '/promo20-editor-desktop.png'});
+            const stepCount = await page.locator('.react-flow__node-custom').count();
+            assert(stepCount === 4, 'Expected trigger plus three delay steps; found ' + stepCount);
+            await page.setViewportSize({width: 390, height: 844});
+            await page.screenshot({path: output + '/promo20-editor-mobile.png'});
+            await page.setViewportSize({width: 1440, height: 1000});
+
+            await page.goto(dashboard + '/workflows', {waitUntil: 'domcontentloaded'});
+            await page.getByRole('heading', {name: 'Workflows', exact: true}).waitFor();
+            await page.goto(workflowUrl, {waitUntil: 'domcontentloaded'});
+            await page.locator('.react-flow__node-custom').first().waitFor({timeout: 30000});
+
+            const saved = [];
+            for (const hours of [24, 72, 120]) {
+              const name = 'PROMO20 +' + hours + 'h desde cadastro';
+              const node = page.locator('.react-flow__node-custom').filter({hasText: name});
+              await node.waitFor({timeout: 15000});
+              await node.hover();
+              await node.getByTitle('Edit step').click();
+              const amount = page.locator('#editDelayAmount');
+              await amount.waitFor({timeout: 15000});
+              const actualAmount = await amount.inputValue();
+              const actualUnit = (await page.locator('#editDelayUnit').innerText()).trim();
+              await page.locator('#editDelayAnchor').click();
+              const anchorOption = page.getByRole('option', {name: 'Original signup', exact: true});
+              const anchorVisible = await anchorOption.isVisible();
+              if (anchorVisible) await anchorOption.click();
+              const actualAnchor = (await page.locator('#editDelayAnchor').innerText()).trim();
+              await page.screenshot({path: output + '/promo20-reopened-' + hours + 'h.png'});
+              assert(actualAmount === String(hours), 'Saved delay ' + hours + 'h reloaded as ' + actualAmount);
+              assert(actualUnit === 'Hours', 'Saved unit for ' + hours + 'h reloaded as ' + actualUnit);
+              assert(actualAnchor === 'Original signup', 'Saved anchor for ' + hours + 'h reloaded as ' + actualAnchor);
+              saved.push({hours: Number(actualAmount), unit: actualUnit, anchor: actualAnchor});
+              await page.getByRole('button', {name: 'Cancel', exact: true}).click();
+              await page.waitForTimeout(250);
+            }
+
+            await page.goto(dashboard + '/workflows', {waitUntil: 'domcontentloaded'});
+            await page.getByRole('heading', {name: 'Workflows', exact: true}).waitFor();
+            assert((await page.getByText('Boas-vindas | PROMO20').count()) > 0, 'Workflow missing from workflow list');
+            assert((await page.getByText('Disabled', {exact: true}).count()) > 0, 'Test workflow is not visibly disabled');
+            return {workflowUrl, enabled: false, delays: saved, screenshots: 8};
+          }
+          PLAYWRIGHT
+          "$RUNNER_TEMP/playwright-cli/node_modules/.bin/playwright-cli" open http://localhost:3000/auth/signup
+          "$RUNNER_TEMP/playwright-cli/node_modules/.bin/playwright-cli" run-code --filename="$RUNNER_TEMP/plunk-workflow-visual.js"
+          "$RUNNER_TEMP/playwright-cli/node_modules/.bin/playwright-cli" close
+
+      - name: Upload visual screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plunk-promo20-workflow-editor-screenshots
+          path: plunk/output/playwright/*.png
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Show server logs on failure
+        if: failure()
+        run: |
+          tail -n 120 "$RUNNER_TEMP/plunk-api.log" || true
+          tail -n 120 "$RUNNER_TEMP/plunk-web.log" || true
