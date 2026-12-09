@@ -1,5 +1,5 @@
 import {beforeEach, describe, expect, it, vi, type Mock} from 'vitest';
-import {EmailSourceType, EmailStatus, TemplateType} from '@plunk/db';
+import {EmailSourceType, EmailStatus, TemplateType, type Contact, type Project} from '@plunk/db';
 import {ActionSchemas} from '@plunk/shared';
 import {EmailService} from '../EmailService';
 import {sendRawEmail} from '../SESService';
@@ -54,6 +54,27 @@ describe('EmailService', () => {
     vi.mocked(sendRawEmail).mockResolvedValue({
       messageId: 'ses-message-123',
     });
+  });
+
+  it('does not append a duplicate unsubscribe footer when a native template already has its dynamic Plunk link', () => {
+    const contact = {id: 'contact-footer-test', email: 'test@example.com', data: {}} as unknown as Contact;
+    const project = {name: 'Maré Maria', language: 'pt-BR', subscription: null} as unknown as Project;
+    const formattedBody = EmailService.format({
+      subject: 'Welcome',
+      body: '<html><body><footer><a href="{{unsubscribeUrl}}">Descadastrar</a></footer></body></html>',
+      data: {unsubscribeUrl: 'https://marketing.example/unsubscribe/contact-footer-test?e=email-footer-test'},
+    }).body;
+
+    const html = EmailService.compile({
+      content: formattedBody,
+      contact,
+      project,
+      includeUnsubscribe: true,
+      sourceEmailId: 'email-footer-test',
+    });
+
+    expect(html.match(/unsubscribe\/contact-footer-test/g)).toHaveLength(1);
+    expect(html).toContain('e=email-footer-test');
   });
 
   // ========================================

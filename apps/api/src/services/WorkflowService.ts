@@ -1,5 +1,5 @@
 import type {Workflow, WorkflowExecution, WorkflowStep, WorkflowTransition} from '@plunk/db';
-import {Prisma, WorkflowExecutionStatus} from '@plunk/db';
+import {EmailStatus, Prisma, WorkflowExecutionStatus} from '@plunk/db';
 import type {PaginatedResponse, WorkflowExecutionWithDetails, WorkflowWithDetails} from '@plunk/types';
 import {toPrismaJson} from '@plunk/types';
 import signale from 'signale';
@@ -12,6 +12,8 @@ import {ContactService} from './ContactService.js';
 import {EventService} from './EventService.js';
 import {NtfyService} from './NtfyService.js';
 import {WorkflowExecutionService} from './WorkflowExecutionService.js';
+
+const RADAR_NATIVE_PROMO20_EVENT = 'radar.welcome.promo20.enrolled.v1';
 
 export class WorkflowService {
   private static async validateStepTemplate(projectId: string, templateId?: string | null): Promise<void> {
@@ -142,6 +144,9 @@ export class WorkflowService {
       throw new HttpException(400, 'Event name is required');
     }
 
+    const eventName = data.eventName.trim();
+    const isNativePromo20 = eventName === RADAR_NATIVE_PROMO20_EVENT;
+
     const workflow = await prisma.$transaction(async tx => {
       const newWorkflow = await tx.workflow.create({
         data: {
@@ -149,9 +154,9 @@ export class WorkflowService {
           name: data.name,
           description: data.description,
           triggerType: 'EVENT',
-          triggerConfig: {eventName: data.eventName.trim()},
+          triggerConfig: {eventName, ...(isNativePromo20 ? {pauseOnDisable: true} : {})},
           enabled: data.enabled ?? false,
-          allowReentry: data.allowReentry ?? false,
+          allowReentry: isNativePromo20 ? false : data.allowReentry ?? false,
         },
       });
 
@@ -159,9 +164,9 @@ export class WorkflowService {
         data: {
           workflowId: newWorkflow.id,
           type: 'TRIGGER',
-          name: `Trigger: ${data.eventName.trim()}`,
+          name: `Trigger: ${eventName}`,
           position: {x: 100, y: 100},
-          config: {eventName: data.eventName.trim()},
+          config: {eventName},
         },
       });
 
@@ -203,6 +208,28 @@ export class WorkflowService {
   ): Promise<Workflow> {
     // Verify workflow exists and belongs to project
     const workflow = await this.get(projectId, workflowId);
+    const effectiveTriggerConfig = data.triggerConfig === undefined ? workflow.triggerConfig : data.triggerConfig;
+    const effectiveEventName = data.triggerType === 'EVENT' || data.triggerType === undefined
+      ? effectiveTriggerConfig && typeof effectiveTriggerConfig === 'object' && !Array.isArray(effectiveTriggerConfig)
+        ? String((effectiveTriggerConfig as Record<string, unknown>).eventName || '')
+        : ''
+      : '';
+    const isNativePromo20 = effectiveEventName === RADAR_NATIVE_PROMO20_EVENT;
+    const normalizedTriggerConfig = isNativePromo20
+      ? {
+          ...(effectiveTriggerConfig && typeof effectiveTriggerConfig === 'object' && !Array.isArray(effectiveTriggerConfig)
+            ? effectiveTriggerConfig as Record<string, unknown>
+            : {}),
+          eventName: RADAR_NATIVE_PROMO20_EVENT,
+          pauseOnDisable: true,
+        }
+      : effectiveTriggerConfig;
+    const cancelExecutionsWhenDisabled =
+      data.enabled === false &&
+      normalizedTriggerConfig !== null &&
+      typeof normalizedTriggerConfig === 'object' &&
+      !Array.isArray(normalizedTriggerConfig) &&
+      (normalizedTriggerConfig as Record<string, unknown>).pauseOnDisable === true;
 
     // Check if workflow is enabled and has active executions
     if (workflow.enabled) {
@@ -230,11 +257,14 @@ export class WorkflowService {
       if (data.name !== undefined) updateData.name = data.name;
       if (data.description !== undefined) updateData.description = data.description;
       if (data.triggerType !== undefined) updateData.triggerType = data.triggerType;
-      if (data.triggerConfig !== undefined) {
-        updateData.triggerConfig = data.triggerConfig === null ? Prisma.JsonNull : data.triggerConfig;
+      if (data.triggerConfig !== undefined || isNativePromo20) {
+        updateData.triggerConfig = normalizedTriggerConfig === null
+          ? Prisma.JsonNull
+          : normalizedTriggerConfig as Prisma.InputJsonValue;
       }
       if (data.enabled !== undefined) updateData.enabled = data.enabled;
-      if (data.allowReentry !== undefined) updateData.allowReentry = data.allowReentry;
+      if (isNativePromo20) updateData.allowReentry = false;
+      else if (data.allowReentry !== undefined) updateData.allowReentry = data.allowReentry;
 
       const updatedWorkflow = await tx.workflow.update({
         where: {id: workflowId},
@@ -247,8 +277,8 @@ export class WorkflowService {
       });
 
       // If triggerConfig changed and it's an EVENT trigger, update the TRIGGER step
-      if (data.triggerConfig !== undefined && updatedWorkflow.triggerType === 'EVENT') {
-        const newTriggerConfig = data.triggerConfig as {eventName?: string} | null;
+      if ((data.triggerConfig !== undefined || isNativePromo20) && updatedWorkflow.triggerType === 'EVENT') {
+        const newTriggerConfig = normalizedTriggerConfig as {eventName?: string} | null;
         const eventName = newTriggerConfig?.eventName;
 
         if (eventName) {
@@ -270,6 +300,40 @@ export class WorkflowService {
               },
             });
           }
+        }
+      }
+
+      if (cancelExecutionsWhenDisabled) {
+        const active = await tx.workflowExecution.findMany({
+          where: {
+            workflowId,
+            status: {in: [WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.WAITING]},
+          },
+          select: {id: true},
+        });
+        const executionIds = active.map(execution => execution.id);
+        if (executionIds.length > 0) {
+          await tx.workflowExecution.updateMany({
+            where: {
+              id: {in: executionIds},
+              status: {in: [WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.WAITING]},
+            },
+            data: {
+              status: WorkflowExecutionStatus.CANCELLED,
+              completedAt: new Date(),
+              exitReason: 'Workflow paused by operator',
+            },
+          });
+          await tx.email.updateMany({
+            where: {
+              workflowExecutionId: {in: executionIds},
+              status: EmailStatus.PENDING,
+            },
+            data: {
+              status: EmailStatus.FAILED,
+              error: 'Workflow paused by operator',
+            },
+          });
         }
       }
 
@@ -1360,6 +1424,65 @@ export class WorkflowService {
     });
 
     return {cancelled: result.count};
+  }
+
+  /**
+   * Stop only the execution belonging to a Radar native journey. The marker is
+   * written into execution context by the native event and keeps this endpoint
+   * scoped to the authenticated project and one contact/journey pair.
+   */
+  public static async cancelNativeJourneyExecutions(
+    projectId: string,
+    input: {contactId: string; journeyKey: string; reason: 'purchase' | 'suppression' | 'offer_unavailable'},
+  ): Promise<{cancelled: number}> {
+    const workflows = await prisma.workflow.findMany({where: {projectId}, select: {id: true}});
+    const workflowIds = workflows.map(workflow => workflow.id);
+    if (workflowIds.length === 0) return {cancelled: 0};
+
+    const active = await prisma.workflowExecution.findMany({
+      where: {
+        contactId: input.contactId,
+        workflowId: {in: workflowIds},
+        status: {in: [WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.WAITING]},
+      },
+      select: {id: true, context: true},
+    });
+    const executionIds = active.filter(execution => {
+      const context = execution.context && typeof execution.context === 'object'
+        ? (execution.context as Record<string, unknown>)
+        : {};
+      const nativeContext = context.radarNativeJourney && typeof context.radarNativeJourney === 'object'
+        ? (context.radarNativeJourney as Record<string, unknown>)
+        : {};
+      return nativeContext.journeyKey === input.journeyKey;
+    }).map(execution => execution.id);
+    if (executionIds.length === 0) return {cancelled: 0};
+
+    const exitReasons = {
+      purchase: 'Confirmed paid purchase',
+      suppression: 'Marketing suppression',
+      offer_unavailable: 'Offer unavailable',
+    } as const;
+    return prisma.$transaction(async tx => {
+      const cancelled = await tx.workflowExecution.updateMany({
+        where: {
+          id: {in: executionIds},
+          workflowId: {in: workflowIds},
+          contactId: input.contactId,
+          status: {in: [WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.WAITING]},
+        },
+        data: {
+          status: WorkflowExecutionStatus.CANCELLED,
+          completedAt: new Date(),
+          exitReason: exitReasons[input.reason],
+        },
+      });
+      await tx.email.updateMany({
+        where: {workflowExecutionId: {in: executionIds}, status: EmailStatus.PENDING},
+        data: {status: EmailStatus.FAILED, error: exitReasons[input.reason]},
+      });
+      return {cancelled: cancelled.count};
+    });
   }
 
   /**

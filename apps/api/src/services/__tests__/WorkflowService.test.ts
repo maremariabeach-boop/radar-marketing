@@ -1,6 +1,8 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {WorkflowExecutionStatus, WorkflowStepType, WorkflowTriggerType} from '@plunk/db';
+import {EmailSourceType, EmailStatus, WorkflowExecutionStatus, WorkflowStepType, WorkflowTriggerType} from '@plunk/db';
 import {WorkflowService} from '../WorkflowService';
+import {WorkflowExecutionService} from '../WorkflowExecutionService';
+import {EventService} from '../EventService';
 import {Keys} from '../keys';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 
@@ -101,6 +103,41 @@ describe('WorkflowService', () => {
       expect(steps[0].config).toEqual({eventName: 'test.event'});
     });
 
+    it('starts the native welcome journey only once when the same entry event is received twice', async () => {
+      const workflow = await WorkflowService.create(projectId, {
+        name: 'Boas-vindas | PROMO20',
+        eventName: 'radar.welcome.promo20.enrolled.v1',
+        enabled: true,
+      });
+      const contact = await factories.createContact({projectId, subscribed: true});
+      const signupAt = new Date().toISOString();
+      const nativeContext = {
+        journeyKey: 'welcome-promo20-v1',
+        signupAt,
+        activationAt: signupAt,
+        customerKey: 'shopify-customer-test',
+        source: 'shopify_popup',
+        sourceEventId: 'shopify-popup-webhook-test',
+      };
+      const eventData = {
+        radarEventId: 'radar-entry-event-test',
+        journeyKey: nativeContext.journeyKey,
+        stepKey: 'entry',
+        signupAt,
+        dueAt: signupAt,
+        source: nativeContext.source,
+        radarNativeJourney: nativeContext,
+      };
+
+      await EventService.trackEvent(projectId, 'radar.welcome.promo20.enrolled.v1', contact.id, undefined, eventData);
+      await EventService.trackEvent(projectId, 'radar.welcome.promo20.enrolled.v1', contact.id, undefined, eventData);
+
+      expect(await prisma.event.count({where: {projectId, name: 'radar.welcome.promo20.enrolled.v1'}})).toBe(2);
+      const executions = await prisma.workflowExecution.findMany({where: {workflowId: workflow.id, contactId: contact.id}});
+      expect(executions).toHaveLength(1);
+      expect(executions[0]?.context).toMatchObject({radarNativeJourney: nativeContext});
+    });
+
     it('should default to disabled and no re-entry', async () => {
       const workflow = await WorkflowService.create(projectId, {
         name: 'Default Settings',
@@ -118,6 +155,42 @@ describe('WorkflowService', () => {
       });
 
       expect(workflow.triggerConfig).toEqual({eventName: 'user.signup'});
+    });
+
+    it('should enforce one-time enrollment and pause cleanup for the Radar PROMO20 event', async () => {
+      const workflow = await WorkflowService.create(projectId, {
+        name: 'Boas-vindas | PROMO20',
+        eventName: 'radar.welcome.promo20.enrolled.v1',
+        enabled: true,
+        allowReentry: true,
+      });
+      const contact = await factories.createContact({projectId});
+      const execution = await factories.createWorkflowExecution(workflow.id, contact.id, {
+        status: WorkflowExecutionStatus.WAITING,
+        context: {radarNativeJourney: {journeyKey: 'welcome-promo20-v1'}},
+      });
+      const email = await factories.createEmail(projectId, contact.id, {
+        sourceType: EmailSourceType.WORKFLOW,
+        status: EmailStatus.PENDING,
+      });
+      await prisma.email.update({where: {id: email.id}, data: {workflowExecutionId: execution.id}});
+
+      expect(workflow.allowReentry).toBe(false);
+      expect(workflow.triggerConfig).toEqual({eventName: 'radar.welcome.promo20.enrolled.v1', pauseOnDisable: true});
+
+      await WorkflowService.update(projectId, workflow.id, {enabled: false});
+
+      const cancelledExecution = await prisma.workflowExecution.findUnique({where: {id: execution.id}});
+      const failedEmail = await prisma.email.findUnique({where: {id: email.id}});
+      expect(cancelledExecution?.status).toBe(WorkflowExecutionStatus.CANCELLED);
+      expect(cancelledExecution?.exitReason).toBe('Workflow paused by operator');
+      expect(failedEmail?.status).toBe(EmailStatus.FAILED);
+
+      const trigger = await prisma.workflowStep.findFirstOrThrow({
+        where: {workflowId: workflow.id, type: WorkflowStepType.TRIGGER},
+      });
+      await WorkflowExecutionService.processStepExecution(execution.id, trigger.id);
+      expect(await prisma.workflowStepExecution.count({where: {executionId: execution.id}})).toBe(0);
     });
 
     it('should throw error when event name is empty', async () => {

@@ -9,7 +9,7 @@ import {HttpException} from '../exceptions/index.js';
 import {createTranslatorSync, renderTemplate} from '@plunk/shared';
 
 import {BillingLimitService} from './BillingLimitService.js';
-import {withSourceEmail} from './EmailHeaderService.js';
+import {bodyHasListManagementLink, withSourceEmail} from './EmailHeaderService.js';
 import {QueueService} from './QueueService.js';
 
 interface Attachment {
@@ -36,6 +36,7 @@ interface SendEmailParams {
   workflowExecutionId?: string;
   workflowStepExecutionId?: string;
   recipientEmail?: string; // Optional custom recipient email (overrides contact.email)
+  forceMarketing?: boolean;
 }
 
 /**
@@ -172,6 +173,10 @@ export class EmailService {
     // Check if template is transactional to determine source type
     let sourceType: EmailSourceType = EmailSourceType.WORKFLOW;
 
+    if (params.forceMarketing && (!params.workflowExecutionId || params.recipientEmail)) {
+      throw new HttpException(400, 'A native commercial journey requires its workflow contact and cannot use a custom recipient');
+    }
+
     if (params.templateId) {
       const template = await prisma.template.findUnique({
         where: {id: params.templateId},
@@ -180,7 +185,10 @@ export class EmailService {
 
       // If template is marked as TRANSACTIONAL, use TRANSACTIONAL sourceType
       // This ensures unsubscribe footer is not added to transactional emails
-      if (template?.type === 'TRANSACTIONAL') {
+      if (template?.type === 'TRANSACTIONAL' && params.forceMarketing) {
+        throw new HttpException(400, 'A native commercial journey cannot use a transactional template');
+      }
+      if (template?.type === 'TRANSACTIONAL' && !params.forceMarketing) {
         sourceType = EmailSourceType.TRANSACTIONAL;
       }
     }
@@ -707,7 +715,11 @@ export class EmailService {
     // Custom HTML (from the HTML editor) already carries its own styles and is used as-is.
     let html = this.detectCustomHtmlPatterns(content) ? content : this.wrapWithEmailStyles(content);
 
-    const unsubscribeHtml = includeUnsubscribe
+    // Native templates can already include the contact-scoped Plunk unsubscribe
+    // or preference link. Keep that authored footer and avoid appending a second
+    // Plunk footer; the send path still derives List-Unsubscribe headers from it.
+    const hasExistingListManagementLink = bodyHasListManagementLink(html, contact.id);
+    const unsubscribeHtml = includeUnsubscribe && !hasExistingListManagementLink
       ? (() => {
           // Get contact-level locale (overrides project language)
           const contactLocale =

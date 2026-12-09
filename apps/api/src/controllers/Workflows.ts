@@ -3,13 +3,35 @@ import {WorkflowExecutionStatus} from '@plunk/db';
 import {WorkflowSchemas} from '@plunk/shared';
 import type {NextFunction, Request, Response} from 'express';
 import signale from 'signale';
-import {requireAuth, requireEmailVerified} from '../middleware/auth.js';
+import {HttpException} from '../exceptions/index.js';
+import {requireAuth, requireEmailVerified, requireSecretKey} from '../middleware/auth.js';
 import {WorkflowService} from '../services/WorkflowService.js';
 import {CatchAsync} from '../utils/asyncHandler.js';
 import {parseListSort} from '../utils/listSort.js';
 
 @Controller('workflows')
 export class Workflows {
+  /** Internal integration endpoint; only stops the matching native journey. */
+  @Post('native-journeys/cancel')
+  @Middleware([requireSecretKey])
+  @CatchAsync
+  public async cancelNativeJourney(req: Request, res: Response, _next: NextFunction) {
+    const body = req.body as Record<string, unknown>;
+    const contactId = typeof body?.contactId === 'string' ? body.contactId.trim() : '';
+    const journeyKey = typeof body?.journeyKey === 'string' ? body.journeyKey.trim() : '';
+    const reason = body?.reason;
+    if (!/^[a-zA-Z0-9_-]{1,100}$/.test(contactId) || journeyKey !== 'welcome-promo20-v1'
+      || !['purchase', 'suppression', 'offer_unavailable'].includes(String(reason))) {
+      throw new HttpException(400, 'Invalid native journey cancellation request');
+    }
+    const result = await WorkflowService.cancelNativeJourneyExecutions(res.locals.auth.projectId!, {
+      contactId,
+      journeyKey,
+      reason: reason as 'purchase' | 'suppression' | 'offer_unavailable',
+    });
+    return res.status(200).json(result);
+  }
+
   /**
    * GET /workflows
    * List all workflows for the authenticated project

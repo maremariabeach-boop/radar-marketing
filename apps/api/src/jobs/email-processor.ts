@@ -21,6 +21,7 @@ import {
   EMAIL_RATE_LIMIT_PER_SECOND,
   EMAIL_WORKER_CONCURRENCY,
   EMAIL_WORKER_MAX_CONCURRENCY,
+  RADAR_NATIVE_JOURNEY_GUARD_URL,
 } from '../app/constants.js';
 import {prisma} from '../database/prisma.js';
 import {CampaignService} from '../services/CampaignService.js';
@@ -40,6 +41,74 @@ import {SecurityService} from '../services/SecurityService.js';
 import {getSendingQuota, sendRawEmail} from '../services/SESService.js';
 
 const REPUTATION_RECHECK_DELAY_MS = 5 * 60 * 1000;
+const RADAR_NATIVE_JOURNEY_KEY = 'welcome-promo20-v1';
+
+type NativeJourneyContext = {
+  journeyKey: string;
+  signupAt: string;
+  activationAt: string;
+  customerKey: string;
+  source: string;
+  sourceEventId: string;
+};
+
+function nativeJourneyContext(context: unknown): NativeJourneyContext | null {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return null;
+  const native = (context as Record<string, unknown>).radarNativeJourney;
+  if (!native || typeof native !== 'object' || Array.isArray(native)) return null;
+  const value = native as Record<string, unknown>;
+  return {
+    journeyKey: String(value.journeyKey || ''),
+    signupAt: String(value.signupAt || ''),
+    activationAt: String(value.activationAt || ''),
+    customerKey: String(value.customerKey || ''),
+    source: String(value.source || ''),
+    sourceEventId: String(value.sourceEventId || ''),
+  };
+}
+
+async function checkRadarNativeEligibility(
+  guardUrl: string,
+  projectSecret: string,
+  contactId: string,
+  native: NativeJourneyContext,
+): Promise<{eligible: boolean; reason?: string}> {
+  if (!guardUrl || !projectSecret) throw new Error('Radar eligibility guard is not configured');
+  const url = new URL(guardUrl);
+  const localHttp = process.env.NODE_ENV !== 'production' && url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !localHttp) throw new Error('Radar eligibility guard must use HTTPS');
+  if (url.username || url.password || url.search || url.hash) throw new Error('Radar eligibility guard URL is invalid');
+  const response = await fetch(url, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(5_000),
+    headers: {'content-type': 'application/json', authorization: `Bearer ${projectSecret}`},
+    body: JSON.stringify({contactId, ...native}),
+  });
+  if (!response.ok) throw new Error(`Radar eligibility guard returned HTTP ${response.status}`);
+  const result = (await response.json()) as Record<string, unknown>;
+  if (typeof result.eligible !== 'boolean' || result.journeyKey !== native.journeyKey
+    || result.signupAt !== native.signupAt || result.activationAt !== native.activationAt) {
+    throw new Error('Radar eligibility guard response did not match the native journey context');
+  }
+  return {eligible: result.eligible, reason: typeof result.reason === 'string' ? result.reason : undefined};
+}
+
+async function cancelNativeExecution(executionId: string, reason: string): Promise<void> {
+  await prisma.$transaction(async tx => {
+    await tx.workflowExecution.updateMany({
+      where: {
+        id: executionId,
+        status: {in: [WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.WAITING]},
+      },
+      data: {status: WorkflowExecutionStatus.CANCELLED, completedAt: new Date(), exitReason: reason},
+    });
+    await tx.email.updateMany({
+      where: {workflowExecutionId: executionId, status: EmailStatus.PENDING},
+      data: {status: EmailStatus.FAILED, error: reason},
+    });
+  });
+}
 
 async function deferEmailForReputation(
   job: Job<SendEmailJobData>,
@@ -120,6 +189,13 @@ export async function createEmailWorker() {
           project: true,
           template: {select: {type: true}},
           campaign: {select: {type: true, status: true}},
+          workflowExecution: {
+            select: {
+              status: true,
+              context: true,
+              workflow: {select: {enabled: true, triggerConfig: true}},
+            },
+          },
         },
       });
 
@@ -185,14 +261,16 @@ export async function createEmailWorker() {
         return;
       }
 
-      // Classify once before checking subscription and reuse the result for headers.
-      const emailClass = classifyEmail({
+      const nativeJourney = nativeJourneyContext(email.workflowExecution?.context);
+      // Any native marker is commercial. The final send guard rejects malformed
+      // markers, transactional templates and recipient overrides.
+      const emailClass = nativeJourney ? 'marketing' : classifyEmail({
         sourceType: email.sourceType,
         templateType: email.template?.type,
         campaignType: email.campaign?.type,
         isCampaign: email.campaignId !== null,
       });
-      const commercial = isCommercialEmail({
+      const commercial = Boolean(nativeJourney) || isCommercialEmail({
         sourceType: email.sourceType,
         templateType: email.template?.type,
         campaignType: email.campaign?.type,
@@ -343,9 +421,32 @@ export async function createEmailWorker() {
             contact: {select: {subscribed: true}},
             project: {select: {disabled: true}},
             campaign: {select: {status: true}},
-            workflowExecution: {select: {status: true}},
+            template: {select: {type: true}},
+            workflowExecution: {
+              select: {
+                status: true,
+                context: true,
+                workflow: {select: {enabled: true, triggerConfig: true}},
+              },
+            },
           },
         });
+        const dispatchNativeJourney = nativeJourneyContext(dispatchState?.workflowExecution?.context);
+        const nativeGuardBlockReason = dispatchNativeJourney && (
+          dispatchNativeJourney.journeyKey !== RADAR_NATIVE_JOURNEY_KEY ||
+          !dispatchNativeJourney.customerKey || !dispatchNativeJourney.sourceEventId ||
+          dispatchNativeJourney.source !== 'shopify_popup' ||
+          !dispatchNativeJourney.signupAt || !dispatchNativeJourney.activationAt ||
+          email.sourceType !== 'WORKFLOW' || dispatchState?.template?.type === 'TRANSACTIONAL' ||
+          Boolean(customHeaders?.['X-Plunk-Recipient-Override']) ||
+          dispatchState?.workflowExecution?.workflow?.enabled === false
+        ) || (nativeJourney && (!dispatchNativeJourney ||
+          nativeJourney.journeyKey !== dispatchNativeJourney.journeyKey ||
+          nativeJourney.signupAt !== dispatchNativeJourney.signupAt ||
+          nativeJourney.activationAt !== dispatchNativeJourney.activationAt ||
+          nativeJourney.sourceEventId !== dispatchNativeJourney.sourceEventId ||
+          nativeJourney.customerKey !== dispatchNativeJourney.customerKey))
+          ? 'Native commercial journey configuration is not eligible for dispatch' : null;
         const dispatchBlockReason = !dispatchState
           ? 'Email no longer exists'
           : dispatchState.project.disabled
@@ -357,6 +458,8 @@ export async function createEmailWorker() {
                     dispatchState.workflowExecution.status === WorkflowExecutionStatus.CANCELLED ||
                     dispatchState.workflowExecution.status === WorkflowExecutionStatus.FAILED)
                 ? `Workflow execution ${dispatchState.workflowExecution?.status.toLowerCase() || 'unavailable'}`
+                : nativeGuardBlockReason
+                  ? nativeGuardBlockReason
                 : email.campaignId && dispatchState.campaign?.status !== CampaignStatus.SENDING
                   ? `Campaign ${dispatchState.campaign?.status?.toLowerCase() || 'cancelled'}`
                   : dispatchState.status !== EmailStatus.SENDING
@@ -364,6 +467,9 @@ export async function createEmailWorker() {
                     : null;
 
         if (dispatchBlockReason) {
+          if (nativeJourney && nativeGuardBlockReason && email.workflowExecutionId) {
+            await cancelNativeExecution(email.workflowExecutionId, nativeGuardBlockReason);
+          }
           await prisma.email.updateMany({
             where: {id: emailId, status: EmailStatus.SENDING},
             data: {status: EmailStatus.FAILED, error: dispatchBlockReason},
@@ -376,6 +482,38 @@ export async function createEmailWorker() {
           }
           if (email.campaignId) await CampaignService.finalizeIfDone(email.campaignId);
           return;
+        }
+
+        if (dispatchNativeJourney) {
+          let eligibility: {eligible: boolean; reason?: string};
+          try {
+            eligibility = await checkRadarNativeEligibility(
+              RADAR_NATIVE_JOURNEY_GUARD_URL,
+              email.project.secret,
+              email.contact.id,
+              dispatchNativeJourney,
+            );
+          } catch {
+            // Keep commercial capacity reserved only while a send is immediately
+            // dispatchable. A temporary Radar outage delays this one job safely.
+            if (reputationGuardEnabled) await ReputationControlService.releaseDispatch(emailId);
+            await deferEmailForReputation(job, emailId);
+          }
+          if (!eligibility!.eligible) {
+            const reason = eligibility!.reason || 'recipient_ineligible';
+            const exitReason = reason === 'confirmed_paid_purchase'
+              ? 'Confirmed paid purchase'
+              : reason === 'offer_unavailable_or_changed'
+                ? 'Offer unavailable'
+                : 'Marketing eligibility ended';
+            await cancelNativeExecution(email.workflowExecutionId!, exitReason);
+            await prisma.email.updateMany({
+              where: {id: emailId, status: EmailStatus.SENDING},
+              data: {status: EmailStatus.FAILED, error: exitReason},
+            });
+            if (reputationGuardEnabled) await ReputationControlService.releaseDispatch(emailId);
+            return;
+          }
         }
 
         // Send via AWS SES
