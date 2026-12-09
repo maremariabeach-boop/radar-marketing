@@ -91,7 +91,7 @@ jobs:
       - name: Start isolated Plunk API
         working-directory: plunk
         run: |
-          nohup yarn workspace @plunk/api dev:server > "$RUNNER_TEMP/plunk-api.log" 2>&1 &
+          nohup yarn workspace api dev:server > "$RUNNER_TEMP/plunk-api.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/plunk-api.pid"
           for attempt in $(seq 1 60); do
             if curl --silent --fail http://localhost:18080/config > /dev/null; then
