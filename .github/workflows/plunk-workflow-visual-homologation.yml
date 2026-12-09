@@ -88,13 +88,17 @@ jobs:
           yarn workspace @plunk/db db:generate
           yarn workspace @plunk/db migrate:prod
 
+      - name: Build API and dashboard workspace dependencies
+        working-directory: plunk
+        run: yarn turbo build --filter=api... --filter=web...
+
       - name: Start isolated Plunk API
         working-directory: plunk
         run: |
           nohup yarn workspace api dev:server > "$RUNNER_TEMP/plunk-api.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/plunk-api.pid"
           for attempt in $(seq 1 60); do
-            if curl --silent --fail http://localhost:18080/config > /dev/null; then
+            if curl --connect-timeout 2 --max-time 4 --silent --fail http://127.0.0.1:18080/config > /dev/null; then
               echo "API is ready"
               exit 0
             fi
@@ -109,7 +113,7 @@ jobs:
           nohup yarn workspace web dev > "$RUNNER_TEMP/plunk-web.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/plunk-web.pid"
           for attempt in $(seq 1 90); do
-            if curl --silent --fail http://localhost:3000/auth/signup > /dev/null; then
+            if curl --connect-timeout 2 --max-time 4 --silent --fail http://127.0.0.1:3000/auth/signup > /dev/null; then
               echo "Dashboard is ready"
               exit 0
             fi
