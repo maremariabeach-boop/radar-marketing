@@ -5,28 +5,28 @@
   "templates": [
     {
       "template": "welcome-promo20-01",
-      "bytes": 5432,
+      "bytes": 5455,
       "nativeUnsubscribeVariables": 1,
       "hasResponsiveStyles": true,
       "hasOutlookVml": true
     },
     {
       "template": "welcome-promo20-02",
-      "bytes": 5805,
+      "bytes": 6015,
       "nativeUnsubscribeVariables": 1,
       "hasResponsiveStyles": true,
       "hasOutlookVml": true
     },
     {
       "template": "welcome-promo20-03",
-      "bytes": 5728,
+      "bytes": 5938,
       "nativeUnsubscribeVariables": 1,
       "hasResponsiveStyles": true,
       "hasOutlookVml": true
     },
     {
       "template": "welcome-promo20-04",
-      "bytes": 5434,
+      "bytes": 5457,
       "nativeUnsubscribeVariables": 1,
       "hasResponsiveStyles": true,
       "hasOutlookVml": true
@@ -92,5 +92,74 @@
     },
     "institutionalFootersPerTemplate": 1,
     "screenshotCapture": "unavailable"
-  }
+  },
+  "contentConditionsValidation": {
+    "checkedAt": "2026-12-09T14:25:11.405Z",
+    "scope": "local_static_content_only",
+    "conditionsInAllFourTemplates": true,
+    "templates": [
+      {
+        "file": "01-cupom.html",
+        "hasFixedDiscount": true,
+        "hasPromo20": true,
+        "hasMinimumOrder": true,
+        "hasExpiry": true,
+        "nativeUnsubscribeVariables": 1,
+        "institutionalFooters": 1,
+        "hasLogo": true,
+        "hasResponsiveStyles": true,
+        "hasOutlookVml": true,
+        "hasLegacyOffer": false,
+        "bytes": 5455,
+        "sha256": "f78d101781ea625c4f20dc5c4e5e17082f73d45b80a5f7c13e27baab7d5825ba"
+      },
+      {
+        "file": "02-marca.html",
+        "hasFixedDiscount": true,
+        "hasPromo20": true,
+        "hasMinimumOrder": true,
+        "hasExpiry": true,
+        "nativeUnsubscribeVariables": 1,
+        "institutionalFooters": 1,
+        "hasLogo": true,
+        "hasResponsiveStyles": true,
+        "hasOutlookVml": true,
+        "hasLegacyOffer": false,
+        "bytes": 6015,
+        "sha256": "354ac6ca42b5fb607557d997f8ce34c2b57dc65dc067e088cbb4aa1e71bdd071"
+      },
+      {
+        "file": "03-favoritos.html",
+        "hasFixedDiscount": true,
+        "hasPromo20": true,
+        "hasMinimumOrder": true,
+        "hasExpiry": true,
+        "nativeUnsubscribeVariables": 1,
+        "institutionalFooters": 1,
+        "hasLogo": true,
+        "hasResponsiveStyles": true,
+        "hasOutlookVml": true,
+        "hasLegacyOffer": false,
+        "bytes": 5938,
+        "sha256": "652cd71462c65b1e7edaf7949897f563a50d62129d1bae84e66206876a9a170c"
+      },
+      {
+        "file": "04-lembrete.html",
+        "hasFixedDiscount": true,
+        "hasPromo20": true,
+        "hasMinimumOrder": true,
+        "hasExpiry": true,
+        "nativeUnsubscribeVariables": 1,
+        "institutionalFooters": 1,
+        "hasLogo": true,
+        "hasResponsiveStyles": true,
+        "hasOutlookVml": true,
+        "hasLegacyOffer": false,
+        "bytes": 5457,
+        "sha256": "7334e1afae5ca381599c5eca9cfc5e3ec66e5570754a279ee3b9233c26e193aa"
+      }
+    ],
+    "productionChanged": false
+  },
+  "browserMeasurementsAppliesTo": "Baseline f505dfd, anterior à atualização das condições promocionais; conferência de navegador não repetida após esta edição."
 }
