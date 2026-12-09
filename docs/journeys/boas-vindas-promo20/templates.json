@@ -1,0 +1,47 @@
+{
+  "status": "DRAFT",
+  "enabled": false,
+  "from": "contato@maremaria.com.br",
+  "fromName": "Maré Maria",
+  "replyTo": "contato@maremaria.com.br",
+  "nativeType": "MARKETING",
+  "nativeSourceType": "WORKFLOW",
+  "items": [
+    {
+      "ref": "welcome-promo20-01",
+      "name": "Boas-vindas | PROMO20 — 1",
+      "offsetHoursFromSignup": 0,
+      "subject": "Seu cupom PROMO20 chegou: R$ 20 OFF",
+      "preheader": "Boas-vindas à Maré Maria. Use PROMO20 em pedidos a partir de R$ 100.",
+      "type": "MARKETING",
+      "htmlPath": "templates/01-cupom.html"
+    },
+    {
+      "ref": "welcome-promo20-02",
+      "name": "Boas-vindas | PROMO20 — 2",
+      "offsetHoursFromSignup": 24,
+      "subject": "Maré Maria: seu ritmo, seu estilo",
+      "preheader": "Moda fitness para treinar e viver a sua rotina. Conheça a nossa coleção.",
+      "type": "MARKETING",
+      "htmlPath": "templates/02-marca.html"
+    },
+    {
+      "ref": "welcome-promo20-03",
+      "name": "Boas-vindas | PROMO20 — 3",
+      "offsetHoursFromSignup": 72,
+      "subject": "Encontre seus próximos favoritos na Maré Maria",
+      "preheader": "Explore a vitrine de mais vendidos e acompanhe a comunidade Maré Maria.",
+      "type": "MARKETING",
+      "htmlPath": "templates/03-favoritos.html"
+    },
+    {
+      "ref": "welcome-promo20-04",
+      "name": "Boas-vindas | PROMO20 — 4",
+      "offsetHoursFromSignup": 120,
+      "subject": "Lembrete: seu PROMO20 vale R$ 20 OFF",
+      "preheader": "Para sua primeira escolha: R$ 20 de desconto em pedidos a partir de R$ 100.",
+      "type": "MARKETING",
+      "htmlPath": "templates/04-lembrete.html"
+    }
+  ]
+}

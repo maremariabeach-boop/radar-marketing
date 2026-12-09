@@ -1,0 +1,35 @@
+{
+  "format": "local-editor-blueprint-not-an-api-payload",
+  "apiImportable": false,
+  "status": "DRAFT_ONLY",
+  "workflow": {
+    "name": "Boas-vindas | PROMO20",
+    "enabled": false,
+    "allowReentry": false,
+    "triggerType": "EVENT",
+    "triggerConfig": {"eventName": "radar.welcome.promo20.enrolled.v1"}
+  },
+  "path": ["entry", "email-01", "due-24h", "email-02", "due-72h", "email-03", "due-120h", "email-04", "exit"],
+  "nodes": [
+    {"ref": "entry", "nativeType": "TRIGGER"},
+    {"ref": "email-01", "nativeType": "SEND_EMAIL", "templateRef": "welcome-promo20-01", "recipient": {"type": "CONTACT"}},
+    {"ref": "due-24h", "nativeType": "WAIT_FOR_EVENT", "config": {"eventName": "radar.welcome.promo20.due.24h.v1"}},
+    {"ref": "email-02", "nativeType": "SEND_EMAIL", "templateRef": "welcome-promo20-02", "recipient": {"type": "CONTACT"}},
+    {"ref": "due-72h", "nativeType": "WAIT_FOR_EVENT", "config": {"eventName": "radar.welcome.promo20.due.72h.v1"}},
+    {"ref": "email-03", "nativeType": "SEND_EMAIL", "templateRef": "welcome-promo20-03", "recipient": {"type": "CONTACT"}},
+    {"ref": "due-120h", "nativeType": "WAIT_FOR_EVENT", "config": {"eventName": "radar.welcome.promo20.due.120h.v1"}},
+    {"ref": "email-04", "nativeType": "SEND_EMAIL", "templateRef": "welcome-promo20-04", "recipient": {"type": "CONTACT"}},
+    {"ref": "exit", "nativeType": "EXIT"}
+  ],
+  "integrationContract": {
+    "templateRefsAreNotTemplateIds": true,
+    "nativeIdsMustBeResolvedOnFutureAuthorizedSetup": true,
+    "entryAndDueEventsNotImplementedOrEmitted": true,
+    "clockSource": "Radar triggered_at/available_at, sempre a partir de signupAt",
+    "lostWakeupPrevention": "Persistir vencimentos na outbox existente. Não dar um vencimento como entregue se a execução nativa ainda não alcançou a espera correspondente. Reconciliar estado antes de emitir/repetir, sem saltar etapas ou duplicar envio.",
+    "correlation": "Contato canônico + journeyKey + executionId + stepKey",
+    "cancellation": "Compra paga e supressão encerram a execução e vencimentos não despachados; última checagem no despacho permanece necessária",
+    "lateSteps": "Sem replay automático de etapas acumuladas. O espaçamento imposto pela reputação não muda signupAt.",
+    "productionActivation": false
+  }
+}

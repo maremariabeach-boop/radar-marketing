@@ -1,0 +1,96 @@
+{
+  "validatedAt": "2026-12-09T11:52:51.906Z",
+  "scope": "local-draft-only",
+  "jsonFilesParsed": 4,
+  "templates": [
+    {
+      "template": "welcome-promo20-01",
+      "bytes": 5432,
+      "nativeUnsubscribeVariables": 1,
+      "hasResponsiveStyles": true,
+      "hasOutlookVml": true
+    },
+    {
+      "template": "welcome-promo20-02",
+      "bytes": 5805,
+      "nativeUnsubscribeVariables": 1,
+      "hasResponsiveStyles": true,
+      "hasOutlookVml": true
+    },
+    {
+      "template": "welcome-promo20-03",
+      "bytes": 5728,
+      "nativeUnsubscribeVariables": 1,
+      "hasResponsiveStyles": true,
+      "hasOutlookVml": true
+    },
+    {
+      "template": "welcome-promo20-04",
+      "bytes": 5434,
+      "nativeUnsubscribeVariables": 1,
+      "hasResponsiveStyles": true,
+      "hasOutlookVml": true
+    }
+  ],
+  "offsetHours": [
+    0,
+    24,
+    72,
+    120
+  ],
+  "noLegacyOfferInEmailHtml": true,
+  "noExecutableSendCodeInEmailHtml": true,
+  "allNativeUnsubscribePlaceholdersPreserved": true,
+  "http": [
+    {
+      "url": "https://maremaria.com.br/collections/moda-fitness",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8",
+      "bytes": 1745010
+    },
+    {
+      "url": "https://maremaria.com.br/collections/moda-fitness?sort_by=best-selling",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8",
+      "bytes": 1745308
+    },
+    {
+      "url": "https://cdn.shopify.com/s/files/1/0926/6007/2812/files/Design_sem_nome_f66b4680-bba4-4129-935e-28a415950797.png?v=1775180387",
+      "status": 200,
+      "contentType": "image/png",
+      "bytes": 122469,
+      "width": 1000,
+      "height": 350,
+      "heightAt160px": 56
+    }
+  ],
+  "clientRendering": {
+    "gmail": "not_tested_no_send",
+    "outlook": "not_tested_no_send"
+  },
+  "productionChanged": false,
+  "browserCheckedAt": "2026-12-09T11:56:33.640Z",
+  "previewScriptSyntax": "passed",
+  "browserMeasurements": {
+    "scope": "read-only DOM measurements in in-app browser; no email client send",
+    "templatesChecked": 4,
+    "mobile": {
+      "frameOuterWidth": 375,
+      "bodyWidth": 372,
+      "bodyScrollWidth": 372,
+      "horizontalOverflow": false
+    },
+    "desktop": {
+      "browserViewportWidth": 1440,
+      "bodyWidth": 600,
+      "bodyScrollWidth": 600,
+      "horizontalOverflow": false
+    },
+    "logo": {
+      "renderedWidth": 160,
+      "renderedHeight": 56
+    },
+    "institutionalFootersPerTemplate": 1,
+    "screenshotCapture": "unavailable"
+  }
+}
