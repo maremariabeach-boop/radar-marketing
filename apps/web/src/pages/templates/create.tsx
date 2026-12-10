@@ -21,18 +21,31 @@ import {useState} from 'react';
 import {toast} from 'sonner';
 import {TemplateSchemas, detectUnsubscribeSignal} from '@plunk/shared';
 import {useActiveProject} from '../../lib/contexts/ActiveProjectProvider';
+import {getMareMariaStarterTemplate} from '../../lib/mareMariaTemplates';
 
 export default function CreateTemplatePage() {
   const router = useRouter();
+  if (!router.isReady) return null;
+
+  const starter = getMareMariaStarterTemplate(router.query.starter);
+  return <CreateTemplateForm key={starter?.key ?? 'blank'} starter={starter} />;
+}
+
+function CreateTemplateForm({
+  starter,
+}: {
+  starter: ReturnType<typeof getMareMariaStarterTemplate>;
+}) {
+  const router = useRouter();
   const {activeProject} = useActiveProject();
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [subject, setSubject] = useState('');
-  const [body, setBody] = useState('');
-  const [from, setFrom] = useState('');
-  const [fromName, setFromName] = useState('');
+  const [name, setName] = useState(starter?.name ?? '');
+  const [description, setDescription] = useState(starter?.description ?? '');
+  const [subject, setSubject] = useState(starter?.subject ?? '');
+  const [body, setBody] = useState(starter?.body ?? '');
+  const [from, setFrom] = useState(starter ? 'contato@maremaria.com.br' : '');
+  const [fromName, setFromName] = useState(starter ? 'Maré Maria' : '');
   const [replyTo, setReplyTo] = useState('');
-  const [type, setType] = useState<'MARKETING' | 'TRANSACTIONAL' | 'HEADLESS'>('MARKETING');
+  const [type, setType] = useState<'MARKETING' | 'TRANSACTIONAL' | 'HEADLESS'>(starter ? 'HEADLESS' : 'MARKETING');
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
