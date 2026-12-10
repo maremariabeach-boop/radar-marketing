@@ -49,6 +49,7 @@ interface SendRawEmailParams {
       }[]
     | null;
   tracking?: boolean;
+  tags?: Record<string, string>;
 }
 
 /**
@@ -95,6 +96,7 @@ export async function sendRawEmail({
   headers,
   attachments,
   tracking = true,
+  tags,
 }: SendRawEmailParams): Promise<{messageId: string}> {
   // Generate unique boundaries for multipart messages
   const altBoundary = `----=_AltPart_${Math.random().toString(36).substring(2)}`;
@@ -204,9 +206,14 @@ ${breakLongLines(attachment.content, 76, true)}`;
     TRACKING_TOGGLE_ENABLED && !tracking ? SES_CONFIGURATION_SET_NO_TRACKING : SES_CONFIGURATION_SET;
 
   // Send via SES
+  const sesTags = Object.entries(tags || {})
+    .filter(([name, value]) => /^[A-Za-z0-9_-]{1,128}$/.test(name) && typeof value === 'string' && value.length > 0 && value.length <= 256)
+    .map(([Name, Value]) => ({Name, Value}));
+
   const response = await ses.sendRawEmail({
     Destinations: destinations,
     ConfigurationSetName: configurationSetName,
+    ...(sesTags.length ? {Tags: sesTags} : {}),
     RawMessage: {
       Data: new TextEncoder().encode(rawMessage),
     },

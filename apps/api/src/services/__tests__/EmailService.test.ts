@@ -889,4 +889,19 @@ describe('SES header serialization', () => {
     expect(headerSection.endsWith('\n')).toBe(false);
     expect(headerSection).toContain('Content-Type:');
   });
+
+  it('passes opaque Plunk email and campaign identifiers as SES message tags', async () => {
+    const {sendRawEmail: realSendRawEmail, ses} = await vi.importActual<typeof import('../SESService')>('../SESService');
+    await realSendRawEmail({
+      from: {name: 'Sender', email: 'sender@example.com'},
+      to: ['recipient@example.com'],
+      content: {subject: 'Test Subject', html: '<p>Hello world</p>'},
+      tags: {plunk_email_id: 'email-opaque-1', plunk_campaign_id: 'campaign-opaque-2'},
+    });
+    const callArgs = (ses.sendRawEmail as Mock).mock.calls[0][0];
+    expect(callArgs.Tags).toEqual([
+      {Name: 'plunk_email_id', Value: 'email-opaque-1'},
+      {Name: 'plunk_campaign_id', Value: 'campaign-opaque-2'},
+    ]);
+  });
 });
