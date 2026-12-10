@@ -1,0 +1,85 @@
+name: Plunk native workflow candidate validation
+
+on:
+  push:
+    branches:
+      - codex/plunk-native-automation-pr
+  pull_request:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/plunk-native-automation-validation.yml'
+      - 'apps/api/**'
+      - 'apps/web/**'
+      - 'packages/**'
+      - 'Dockerfile'
+      - 'yarn.lock'
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    if: github.event_name == 'push' || github.head_ref == 'codex/plunk-native-automation-pr'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test-only-password
+          POSTGRES_DB: plunk_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d plunk_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://postgres:test-only-password@127.0.0.1:5432/plunk_test
+      DIRECT_DATABASE_URL: postgresql://postgres:test-only-password@127.0.0.1:5432/plunk_test
+      REDIS_URL: redis://127.0.0.1:6379
+      JWT_SECRET: test-jwt-secret-key-for-testing
+      API_URI: http://127.0.0.1:18080
+      DASHBOARD_URI: http://127.0.0.1:18081
+      LANDING_URI: http://127.0.0.1:18082
+      WIKI_URI: http://127.0.0.1:18083
+      AWS_SES_REGION: us-east-1
+      AWS_SES_ACCESS_KEY_ID: test-ses-access-key-id
+      AWS_SES_SECRET_ACCESS_KEY: test-ses-secret-access-key
+      AWS_ACCESS_KEY_ID: test-aws-access-key-id
+      AWS_SECRET_ACCESS_KEY: test-aws-secret-access-key
+      AWS_SESSION_TOKEN: test-aws-session-token
+      AWS_EC2_METADATA_DISABLED: 'true'
+      AWS_ENDPOINT_URL: http://127.0.0.1:1
+      AWS_ENDPOINT_URL_SES: http://127.0.0.1:1
+      AWS_ENDPOINT_URL_S3: http://127.0.0.1:1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: yarn
+      - name: Install locked dependencies
+        run: |
+          corepack enable
+          corepack prepare yarn@4.9.1 --activate
+          yarn install --immutable
+      - name: Generate Prisma client
+        run: yarn workspace @plunk/db db:generate
+      - name: Run tests with disposable PostgreSQL and Redis
+        run: yarn test:run --maxWorkers=2 --hookTimeout=120000
+      - name: Build the Railway Docker image locally
+        run: docker build --progress=plain -f Dockerfile -t plunk-native-candidate:ci .
+

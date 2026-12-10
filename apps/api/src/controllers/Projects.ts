@@ -5,7 +5,7 @@ import {z} from 'zod';
 
 import {prisma} from '../database/prisma.js';
 import {HttpException} from '../exceptions/index.js';
-import {requireAuth, requireEmailVerified} from '../middleware/auth.js';
+import {requireAuth, requireEmailVerified, requireSecretKey} from '../middleware/auth.js';
 import {MembershipService} from '../services/MembershipService.js';
 import {ReputationControlService} from '../services/ReputationControlService.js';
 import {SecurityService} from '../services/SecurityService.js';
@@ -13,6 +13,19 @@ import {CatchAsync} from '../utils/asyncHandler.js';
 
 @Controller('projects')
 export class Projects {
+  /** Read-only state of the project owning the secret; no credentials or members. */
+  @Get('current-state')
+  @Middleware([requireSecretKey])
+  @CatchAsync
+  public async getCurrentState(_req: Request, res: Response, _next: NextFunction) {
+    const project = await prisma.project.findUnique({
+      where: {id: res.locals.auth.projectId},
+      select: {id: true, disabled: true, disabledReason: true},
+    });
+    if (!project) throw new HttpException(404, 'Project not found');
+    return res.json(project);
+  }
+
   /**
    * Get project setup state for dashboard quick start
    * GET /projects/:id/setup-state

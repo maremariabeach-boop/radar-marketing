@@ -104,11 +104,36 @@ export class WorkflowExecutionService {
       return;
     }
 
-    // Check if workflow is disabled
-    // Note: We allow running executions to complete even if workflow is disabled
-    // This prevents disruption to contacts who are already in the workflow
-    // Only NEW executions are prevented when workflow is disabled (see startExecution in WorkflowService)
+    // Existing workflows keep their historical behavior. A Radar native journey
+    // is always stopped on disable; disabling it must never release delayed mail later.
     if (!initialExecution.workflow.enabled) {
+      const triggerConfig = initialExecution.workflow.triggerConfig && typeof initialExecution.workflow.triggerConfig === 'object'
+        ? (initialExecution.workflow.triggerConfig as Record<string, unknown>)
+        : {};
+      const executionContext = initialExecution.context && typeof initialExecution.context === 'object'
+        ? (initialExecution.context as Record<string, unknown>)
+        : {};
+      const nativeJourney = executionContext.radarNativeJourney && typeof executionContext.radarNativeJourney === 'object'
+        ? (executionContext.radarNativeJourney as Record<string, unknown>)
+        : {};
+      if (triggerConfig.pauseOnDisable === true || nativeJourney.journeyKey === 'welcome-promo20-v1') {
+        await prisma.workflowExecution.updateMany({
+          where: {
+            id: executionId,
+            status: {in: [WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.WAITING]},
+          },
+          data: {
+            status: WorkflowExecutionStatus.CANCELLED,
+            completedAt: new Date(),
+            exitReason: 'Workflow paused by operator',
+          },
+        });
+        await prisma.email.updateMany({
+          where: {workflowExecutionId: executionId, status: 'PENDING'},
+          data: {status: 'FAILED', error: 'Workflow paused by operator'},
+        });
+        return;
+      }
       signale.info(
         `[WORKFLOW] Workflow ${initialExecution.workflow.id} (${initialExecution.workflow.name}) is disabled, but allowing execution ${executionId} to continue`,
       );
@@ -537,6 +562,19 @@ export class WorkflowExecutionService {
     const stepConfig = WorkflowStepConfigSchemas.sendEmail.parse(config);
     const recipientConfig = stepConfig.recipient || {type: 'CONTACT' as const};
 
+    const executionContext =
+      execution.context && typeof execution.context === 'object' && !Array.isArray(execution.context)
+        ? (execution.context as Record<string, unknown>)
+        : {};
+    const forceMarketing = Boolean(
+      executionContext.radarNativeJourney &&
+      typeof executionContext.radarNativeJourney === 'object' &&
+      !Array.isArray(executionContext.radarNativeJourney),
+    );
+    if (forceMarketing && recipientConfig.type !== 'CONTACT') {
+      throw new Error('A native commercial journey can only send to its enrolled contact');
+    }
+
     // Get contact data for variable substitution
     const contact = execution.contact;
     const contactData =
@@ -545,11 +583,6 @@ export class WorkflowExecutionService {
         : {};
 
     // Render template with contact data
-    const executionContext =
-      execution.context && typeof execution.context === 'object' && !Array.isArray(execution.context)
-        ? (execution.context as Record<string, unknown>)
-        : {};
-
     const variables = {
       id: contact.id,
       email: contact.email,
@@ -583,6 +616,7 @@ export class WorkflowExecutionService {
       replyTo: step.template.replyTo || undefined,
       // Pass custom recipient email if specified
       recipientEmail: recipientConfig.type === 'CUSTOM' ? recipientConfig.customEmail : undefined,
+      forceMarketing,
     });
 
     return {
@@ -602,7 +636,7 @@ export class WorkflowExecutionService {
     stepExecution: WorkflowStepExecution,
     config: StepConfig,
   ): Promise<StepResult> {
-    const {amount, unit} = WorkflowStepConfigSchemas.delay.parse(config);
+    const {amount, unit, anchor} = WorkflowStepConfigSchemas.delay.parse(config);
 
     // Calculate delay in milliseconds
     let delayMs = 0;
@@ -621,7 +655,22 @@ export class WorkflowExecutionService {
         throw new Error(`Unknown delay unit: ${unit}`);
     }
 
-    const resumeAt = new Date(Date.now() + delayMs);
+    const now = Date.now();
+    let resumeAt = new Date(now + delayMs);
+    if (anchor === 'event.signupAt') {
+      const context = _execution.context && typeof _execution.context === 'object'
+        ? (_execution.context as Record<string, unknown>)
+        : {};
+      const nativeContext = context.radarNativeJourney && typeof context.radarNativeJourney === 'object'
+        ? (context.radarNativeJourney as Record<string, unknown>)
+        : {};
+      const signupAt = Date.parse(String(nativeContext.signupAt ?? context.signupAt ?? ''));
+      if (!Number.isFinite(signupAt)) {
+        throw new Error('This delay requires the original signup timestamp in the workflow event context');
+      }
+      resumeAt = new Date(signupAt + delayMs);
+      delayMs = Math.max(0, resumeAt.getTime() - now);
+    }
 
     // Mark step as completed immediately (BullMQ handles the delay)
     await prisma.workflowStepExecution.update({
@@ -632,6 +681,7 @@ export class WorkflowExecutionService {
         output: {
           delayAmount: amount,
           delayUnit: unit,
+          ...(anchor ? {delayAnchor: anchor} : {}),
           resumeAt: resumeAt.toISOString(),
         },
       },
@@ -663,6 +713,7 @@ export class WorkflowExecutionService {
     return {
       delayAmount: amount,
       delayUnit: unit,
+      ...(anchor ? {delayAnchor: anchor} : {}),
       resumeAt: resumeAt.toISOString(),
       queued: true,
     };

@@ -323,6 +323,7 @@ export const WorkflowStepConfigSchemas = {
     .object({
       amount: z.number().positive(),
       unit: z.enum(['minutes', 'hours', 'days']),
+      anchor: z.enum(['event.signupAt']).optional(),
     })
     .refine(
       data => {

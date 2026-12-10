@@ -1,6 +1,14 @@
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {randomUUID} from 'node:crypto';
-import {CampaignStatus, EmailSourceType, EmailStatus, ReputationReservationStatus, TemplateType, TrackingMode} from '@plunk/db';
+import {
+  CampaignStatus,
+  EmailSourceType,
+  EmailStatus,
+  ReputationReservationStatus,
+  TemplateType,
+  TrackingMode,
+  WorkflowExecutionStatus,
+} from '@plunk/db';
 import {toPrismaJson} from '@plunk/types';
 import {createServiceMocks, factories, getPrismaClient} from '../../../../../test/helpers';
 import {createEmailWorker} from '../email-processor';
@@ -12,6 +20,10 @@ const {sendRawEmailMock, getSendingQuotaMock} = vi.hoisted(() => ({
   sendRawEmailMock: vi.fn(),
   getSendingQuotaMock: vi.fn(),
 }));
+
+vi.hoisted(() => {
+  process.env.RADAR_NATIVE_JOURNEY_GUARD_URL = 'http://127.0.0.1:18081';
+});
 
 vi.mock('../../services/SESService.js', () => ({
   sendRawEmail: sendRawEmailMock,
@@ -62,12 +74,98 @@ describe('Email Processor', () => {
     }
   }
 
+  async function createNativePromo20Email() {
+    const contact = await factories.createContact({projectId, subscribed: true});
+    const workflow = await factories.createWorkflow({projectId, enabled: true});
+    const native = {
+      journeyKey: 'welcome-promo20-v1',
+      signupAt: new Date(Date.now() - 60_000).toISOString(),
+      activationAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+      customerKey: 'shopify-customer-test',
+      source: 'shopify_popup',
+      sourceEventId: 'shopify-popup-webhook-test',
+    };
+    const execution = await factories.createWorkflowExecution(workflow.id, contact.id, {
+      context: {radarNativeJourney: native},
+    });
+    const template = await factories.createTemplate({
+      projectId,
+      type: TemplateType.MARKETING,
+      body: '<html><body><p>Seu cupom PROMO20 está pronto.</p></body></html>',
+    });
+    const email = await factories.createEmail(projectId, contact.id, {
+      sourceType: EmailSourceType.WORKFLOW,
+      templateId: template.id,
+      status: EmailStatus.PENDING,
+    });
+    await prisma.email.update({where: {id: email.id}, data: {workflowExecutionId: execution.id}});
+    return {contact, workflow, execution, email, native};
+  }
+
   describe('real worker dispatch classification', () => {
     async function enableReputationControl() {
       await prisma.projectReputationControl.create({
         data: {projectId, enabled: true, dailyLimit: 500, batchSize: 100, batchIntervalMinutes: 60},
       });
     }
+
+    it('revalidates native PROMO20 with Radar before mock SES and keeps one dynamic Plunk unsubscribe', async () => {
+      await enableReputationControl();
+      const {contact, email, native} = await createNativePromo20Email();
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+        eligible: true,
+        journeyKey: native.journeyKey,
+        signupAt: native.signupAt,
+        activationAt: native.activationAt,
+      }), {status: 200, headers: {'content-type': 'application/json'}}));
+
+      try {
+        const processed = await processQueuedEmail(email.id);
+        const reservation = await prisma.reputationReservation.findUnique({where: {emailId: email.id}});
+        const [dispatch] = sendRawEmailMock.mock.calls[0]!;
+
+        expect(processed?.status).toBe(EmailStatus.SENT);
+        expect(reservation?.status).toBe(ReputationReservationStatus.ACCEPTED);
+        expect(fetchSpy).toHaveBeenCalledOnce();
+        expect(String(fetchSpy.mock.calls[0]?.[0])).toBe('http://127.0.0.1:18081/');
+        expect(sendRawEmailMock).toHaveBeenCalledOnce();
+        expect(dispatch.headers['List-Unsubscribe']).toContain(`/unsubscribe/${contact.id}`);
+        expect(dispatch.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
+        expect(dispatch.content.html.match(new RegExp(`/unsubscribe/${contact.id}`, 'g'))).toHaveLength(1);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+
+    it.each([
+      ['confirmed paid purchase', 'confirmed_paid_purchase', 'Confirmed paid purchase'],
+      ['expired offer', 'offer_unavailable_or_changed', 'Offer unavailable'],
+      ['current suppression', 'recipient_ineligible', 'Marketing eligibility ended'],
+    ])('cancels a queued native PROMO20 email when Radar reports %s', async (_label, reason, expectedError) => {
+      await enableReputationControl();
+      const {execution, email, native} = await createNativePromo20Email();
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
+        eligible: false,
+        reason,
+        journeyKey: native.journeyKey,
+        signupAt: native.signupAt,
+        activationAt: native.activationAt,
+      }), {status: 200, headers: {'content-type': 'application/json'}}));
+
+      try {
+        const processed = await processQueuedEmail(email.id);
+        const reservation = await prisma.reputationReservation.findUnique({where: {emailId: email.id}});
+        const cancelledExecution = await prisma.workflowExecution.findUnique({where: {id: execution.id}});
+
+        expect(processed?.status).toBe(EmailStatus.FAILED);
+        expect(processed?.error).toBe(expectedError);
+        expect(cancelledExecution?.status).toBe(WorkflowExecutionStatus.CANCELLED);
+        expect(reservation?.status).toBe(ReputationReservationStatus.RELEASED);
+        expect(sendRawEmailMock).not.toHaveBeenCalled();
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
 
     it('guards a HEADLESS workflow as commercial while keeping the native headless rendering', async () => {
       await enableReputationControl();
@@ -134,6 +232,57 @@ describe('Email Processor', () => {
       expect(sendRawEmailMock).not.toHaveBeenCalled();
     });
 
+    it.each([WorkflowExecutionStatus.CANCELLED, WorkflowExecutionStatus.FAILED])(
+      'stops an already queued workflow email when its execution becomes %s at the final SES boundary',
+      async status => {
+        await enableReputationControl();
+        const contact = await factories.createContact({projectId, subscribed: true});
+        const workflow = await factories.createWorkflow({projectId});
+        const execution = await factories.createWorkflowExecution(workflow.id, contact.id);
+        const template = await factories.createTemplate({projectId, type: TemplateType.MARKETING});
+        const email = await factories.createEmail(projectId, contact.id, {
+          sourceType: EmailSourceType.WORKFLOW,
+          templateId: template.id,
+        });
+        await prisma.email.update({where: {id: email.id}, data: {workflowExecutionId: execution.id}});
+        const originalReserve = ReputationControlService.reserveDispatch.bind(ReputationControlService);
+        const reserveSpy = vi.spyOn(ReputationControlService, 'reserveDispatch').mockImplementation(async params => {
+          const result = await originalReserve(params);
+          await prisma.workflowExecution.update({where: {id: execution.id}, data: {status}});
+          return result;
+        });
+        try {
+          const processed = await processQueuedEmail(email.id);
+          expect(processed?.status).toBe(EmailStatus.FAILED);
+          expect(processed?.error).toBe(`Workflow execution ${status.toLowerCase()}`);
+          expect(sendRawEmailMock).not.toHaveBeenCalled();
+          expect((await prisma.reputationReservation.findUnique({where: {emailId: email.id}}))?.status).toBe(
+            ReputationReservationStatus.RELEASED,
+          );
+        } finally {
+          reserveSpy.mockRestore();
+        }
+      },
+    );
+
+    it.each([WorkflowExecutionStatus.COMPLETED, WorkflowExecutionStatus.EXITED])(
+      'allows the legitimate final queued email after a workflow has %s normally',
+      async status => {
+        await enableReputationControl();
+        const contact = await factories.createContact({projectId, subscribed: true});
+        const workflow = await factories.createWorkflow({projectId});
+        const execution = await factories.createWorkflowExecution(workflow.id, contact.id, {status});
+        const template = await factories.createTemplate({projectId, type: TemplateType.MARKETING});
+        const email = await factories.createEmail(projectId, contact.id, {
+          sourceType: EmailSourceType.WORKFLOW,
+          templateId: template.id,
+        });
+        await prisma.email.update({where: {id: email.id}, data: {workflowExecutionId: execution.id}});
+        expect((await processQueuedEmail(email.id))?.status).toBe(EmailStatus.SENT);
+        expect(sendRawEmailMock).toHaveBeenCalledOnce();
+      },
+    );
+
     it('keeps a genuine transactional send outside the commercial reputation reservation', async () => {
       await enableReputationControl();
       const contact = await factories.createContact({projectId, subscribed: false});
@@ -160,7 +309,6 @@ describe('Email Processor', () => {
         body: '<p>Hello {{firstName}}</p>',
         status: EmailStatus.PENDING,
       });
-
 
       // Simulate processing
       await prisma.email.update({

@@ -1,0 +1,54 @@
+{
+  "recordedAt": "2026-12-09T14:35:18.026Z",
+  "scope": "read-only production diagnosis; implementation local only",
+  "railway": {
+    "project": "radar-marketing",
+    "environment": "production",
+    "service": "Plunk",
+    "radarDeployment": "8ea7ebca-cb03-43dc-bd1e-c488d0950598",
+    "radarPublishedCommit": "69aef1b3310b37480c1fa98003054c6119a20e4e",
+    "stagedChanges": null
+  },
+  "diagnosis": {
+    "cause": "PROJECT_DISABLED",
+    "credentialsAccepted": true,
+    "apiOrigin": "https://marketing-api.maremaria.com.br",
+    "provider": "mautic",
+    "importUsesSeparateDirectClient": true,
+    "reads": [
+      {
+        "method": "GET",
+        "path": "/events/stats",
+        "status": 200,
+        "at": "2026-12-09T14:26:12.997986456Z"
+      },
+      {
+        "method": "GET",
+        "path": "/workflows",
+        "status": 200,
+        "at": "2026-12-09T14:26:13.446166358Z"
+      }
+    ],
+    "existingRequest": {
+      "method": "POST",
+      "path": "/contacts/import",
+      "status": 403,
+      "at": "2026-12-09T14:19:27.113844485Z"
+    },
+    "existingServerWarning": {
+      "at": "2026-12-09T14:19:28.366692643Z",
+      "message": "This project has been disabled. Please contact support for assistance."
+    },
+    "writeProbePerformed": false,
+    "secretsLogged": false
+  },
+  "pullRequest": {
+    "number": 104,
+    "state": "open",
+    "draft": true,
+    "head": "6b99782b2894d4a93580ba24fc5a676c598c5555",
+    "originalBase": "46e6e9a62b484de18ac2a57f2319c6192199dcf1",
+    "publishedCashbackPatchPreservedLocally": true
+  },
+  "productionChanges": false
+}

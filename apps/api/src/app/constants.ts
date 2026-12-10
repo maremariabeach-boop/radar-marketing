@@ -31,6 +31,7 @@ export const DASHBOARD_URI = validateEnv('DASHBOARD_URI');
 export const LANDING_URI = validateEnv('LANDING_URI');
 export const WIKI_URI = validateEnv('WIKI_URI');
 export const COOKIE_DOMAIN = validateEnv('COOKIE_DOMAIN', '').trim();
+export const RADAR_NATIVE_JOURNEY_GUARD_URL = validateEnv('RADAR_NATIVE_JOURNEY_GUARD_URL', '').trim();
 
 // S3-compatible storage (Minio)
 export const S3_ENDPOINT = validateEnv('S3_ENDPOINT', 'http://minio:9000');

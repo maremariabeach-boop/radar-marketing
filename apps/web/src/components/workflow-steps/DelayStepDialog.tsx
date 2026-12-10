@@ -5,6 +5,7 @@ import {toast} from 'sonner';
 import {type EditStepDialogProps, getStepConfig, StepDialogShell, useStepUpdate} from './shared';
 
 type DelayUnit = 'minutes' | 'hours' | 'days';
+type DelayAnchor = 'relative' | 'event.signupAt';
 
 const MAX_DELAY_BY_UNIT: Record<DelayUnit, number> = {
   minutes: 525600,
@@ -22,6 +23,9 @@ export function DelayStepDialog({step, workflowId, open, onOpenChange, onSuccess
   const [name, setName] = useState(step.name);
   const [delayAmount, setDelayAmount] = useState(String(config.amount ?? '24'));
   const [delayUnit, setDelayUnit] = useState<DelayUnit>(isDelayUnit(config.unit) ? config.unit : 'hours');
+  const [delayAnchor, setDelayAnchor] = useState<DelayAnchor>(
+    config.anchor === 'event.signupAt' ? 'event.signupAt' : 'relative',
+  );
 
   const {update, isSubmitting} = useStepUpdate(workflowId, step.id);
 
@@ -36,7 +40,7 @@ export function DelayStepDialog({step, workflowId, open, onOpenChange, onSuccess
 
     const ok = await update({
       name,
-      config: {amount, unit: delayUnit},
+      config: {amount, unit: delayUnit, ...(delayAnchor === 'event.signupAt' ? {anchor: delayAnchor} : {})},
     });
 
     if (ok) {
@@ -82,6 +86,18 @@ export function DelayStepDialog({step, workflowId, open, onOpenChange, onSuccess
             </SelectContent>
           </Select>
         </div>
+      </div>
+      <div className="mt-4">
+        <Label htmlFor="editDelayAnchor">Schedule from</Label>
+        <Select value={delayAnchor} onValueChange={value => setDelayAnchor(value as DelayAnchor)}>
+          <SelectTrigger id="editDelayAnchor" className="mt-1.5">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="relative">Previous step</SelectItem>
+            <SelectItem value="event.signupAt">Original signup</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
     </StepDialogShell>
   );

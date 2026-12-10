@@ -1,0 +1,165 @@
+{
+  "validatedAt": "2026-12-09T11:52:51.906Z",
+  "scope": "local-draft-only",
+  "jsonFilesParsed": 4,
+  "templates": [
+    {
+      "template": "welcome-promo20-01",
+      "bytes": 5455,
+      "nativeUnsubscribeVariables": 1,
+      "hasResponsiveStyles": true,
+      "hasOutlookVml": true
+    },
+    {
+      "template": "welcome-promo20-02",
+      "bytes": 6015,
+      "nativeUnsubscribeVariables": 1,
+      "hasResponsiveStyles": true,
+      "hasOutlookVml": true
+    },
+    {
+      "template": "welcome-promo20-03",
+      "bytes": 5938,
+      "nativeUnsubscribeVariables": 1,
+      "hasResponsiveStyles": true,
+      "hasOutlookVml": true
+    },
+    {
+      "template": "welcome-promo20-04",
+      "bytes": 5457,
+      "nativeUnsubscribeVariables": 1,
+      "hasResponsiveStyles": true,
+      "hasOutlookVml": true
+    }
+  ],
+  "offsetHours": [
+    0,
+    24,
+    72,
+    120
+  ],
+  "noLegacyOfferInEmailHtml": true,
+  "noExecutableSendCodeInEmailHtml": true,
+  "allNativeUnsubscribePlaceholdersPreserved": true,
+  "http": [
+    {
+      "url": "https://maremaria.com.br/collections/moda-fitness",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8",
+      "bytes": 1745010
+    },
+    {
+      "url": "https://maremaria.com.br/collections/moda-fitness?sort_by=best-selling",
+      "status": 200,
+      "contentType": "text/html; charset=utf-8",
+      "bytes": 1745308
+    },
+    {
+      "url": "https://cdn.shopify.com/s/files/1/0926/6007/2812/files/Design_sem_nome_f66b4680-bba4-4129-935e-28a415950797.png?v=1775180387",
+      "status": 200,
+      "contentType": "image/png",
+      "bytes": 122469,
+      "width": 1000,
+      "height": 350,
+      "heightAt160px": 56
+    }
+  ],
+  "clientRendering": {
+    "gmail": "not_tested_no_send",
+    "outlook": "not_tested_no_send"
+  },
+  "productionChanged": false,
+  "browserCheckedAt": "2026-12-09T11:56:33.640Z",
+  "previewScriptSyntax": "passed",
+  "browserMeasurements": {
+    "scope": "read-only DOM measurements in in-app browser; no email client send",
+    "templatesChecked": 4,
+    "mobile": {
+      "frameOuterWidth": 375,
+      "bodyWidth": 372,
+      "bodyScrollWidth": 372,
+      "horizontalOverflow": false
+    },
+    "desktop": {
+      "browserViewportWidth": 1440,
+      "bodyWidth": 600,
+      "bodyScrollWidth": 600,
+      "horizontalOverflow": false
+    },
+    "logo": {
+      "renderedWidth": 160,
+      "renderedHeight": 56
+    },
+    "institutionalFootersPerTemplate": 1,
+    "screenshotCapture": "unavailable"
+  },
+  "contentConditionsValidation": {
+    "checkedAt": "2026-12-09T14:25:11.405Z",
+    "scope": "local_static_content_only",
+    "conditionsInAllFourTemplates": true,
+    "templates": [
+      {
+        "file": "01-cupom.html",
+        "hasFixedDiscount": true,
+        "hasPromo20": true,
+        "hasMinimumOrder": true,
+        "hasExpiry": true,
+        "nativeUnsubscribeVariables": 1,
+        "institutionalFooters": 1,
+        "hasLogo": true,
+        "hasResponsiveStyles": true,
+        "hasOutlookVml": true,
+        "hasLegacyOffer": false,
+        "bytes": 5455,
+        "sha256": "f78d101781ea625c4f20dc5c4e5e17082f73d45b80a5f7c13e27baab7d5825ba"
+      },
+      {
+        "file": "02-marca.html",
+        "hasFixedDiscount": true,
+        "hasPromo20": true,
+        "hasMinimumOrder": true,
+        "hasExpiry": true,
+        "nativeUnsubscribeVariables": 1,
+        "institutionalFooters": 1,
+        "hasLogo": true,
+        "hasResponsiveStyles": true,
+        "hasOutlookVml": true,
+        "hasLegacyOffer": false,
+        "bytes": 6015,
+        "sha256": "354ac6ca42b5fb607557d997f8ce34c2b57dc65dc067e088cbb4aa1e71bdd071"
+      },
+      {
+        "file": "03-favoritos.html",
+        "hasFixedDiscount": true,
+        "hasPromo20": true,
+        "hasMinimumOrder": true,
+        "hasExpiry": true,
+        "nativeUnsubscribeVariables": 1,
+        "institutionalFooters": 1,
+        "hasLogo": true,
+        "hasResponsiveStyles": true,
+        "hasOutlookVml": true,
+        "hasLegacyOffer": false,
+        "bytes": 5938,
+        "sha256": "652cd71462c65b1e7edaf7949897f563a50d62129d1bae84e66206876a9a170c"
+      },
+      {
+        "file": "04-lembrete.html",
+        "hasFixedDiscount": true,
+        "hasPromo20": true,
+        "hasMinimumOrder": true,
+        "hasExpiry": true,
+        "nativeUnsubscribeVariables": 1,
+        "institutionalFooters": 1,
+        "hasLogo": true,
+        "hasResponsiveStyles": true,
+        "hasOutlookVml": true,
+        "hasLegacyOffer": false,
+        "bytes": 5457,
+        "sha256": "7334e1afae5ca381599c5eca9cfc5e3ec66e5570754a279ee3b9233c26e193aa"
+      }
+    ],
+    "productionChanged": false
+  },
+  "browserMeasurementsAppliesTo": "Baseline f505dfd, anterior à atualização das condições promocionais; conferência de navegador não repetida após esta edição."
+}

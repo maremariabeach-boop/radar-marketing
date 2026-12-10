@@ -3,6 +3,7 @@ import {StepExecutionStatus, WorkflowExecutionStatus, WorkflowStepType} from '@p
 import {toPrismaJson} from '@plunk/types';
 import {WorkflowExecutionService} from '../WorkflowExecutionService';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
+import {QueueService} from '../QueueService';
 
 vi.mock('node:dns/promises', () => ({
   default: {
@@ -42,6 +43,91 @@ describe('WorkflowExecutionService - Integration Tests', () => {
   beforeEach(async () => {
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
+  });
+
+  it('anchors the 24h, 72h, and 120h native journey delays to the original signup time', async () => {
+    const signupAt = new Date('2026-12-09T12:00:00.000Z');
+    vi.useFakeTimers({toFake: ['Date']});
+    vi.setSystemTime(new Date('2026-12-09T13:00:00.000Z'));
+
+    const contact = await factories.createContact({projectId, subscribed: true});
+    const workflow = await factories.createWorkflow({projectId});
+    await prisma.workflow.update({
+      where: {id: workflow.id},
+      data: {
+        enabled: true,
+        triggerConfig: toPrismaJson({eventName: 'radar.welcome.promo20.enrolled.v1', pauseOnDisable: true}),
+      },
+    });
+
+    const delaySteps = [];
+    for (const [index, hours] of [24, 72, 120].entries()) {
+      delaySteps.push(await prisma.workflowStep.create({
+        data: {
+          workflowId: workflow.id,
+          type: WorkflowStepType.DELAY,
+          name: `Original signup + ${hours}h`,
+          position: {x: (index + 1) * 100, y: 0},
+          config: toPrismaJson({amount: hours, unit: 'hours', anchor: 'event.signupAt'}),
+        },
+      }));
+    }
+    const exit = await prisma.workflowStep.create({
+      data: {
+        workflowId: workflow.id,
+        type: WorkflowStepType.EXIT,
+        name: 'Finish',
+        position: {x: 400, y: 0},
+        config: toPrismaJson({}),
+      },
+    });
+    for (let index = 0; index < delaySteps.length; index++) {
+      await prisma.workflowTransition.create({
+        data: {fromStepId: delaySteps[index]!.id, toStepId: delaySteps[index + 1]?.id ?? exit.id},
+      });
+    }
+
+    const execution = await prisma.workflowExecution.create({
+      data: {
+        workflowId: workflow.id,
+        contactId: contact.id,
+        status: WorkflowExecutionStatus.RUNNING,
+        currentStepId: delaySteps[0]!.id,
+        context: toPrismaJson({
+          radarNativeJourney: {
+            journeyKey: 'welcome-promo20-v1',
+            signupAt: signupAt.toISOString(),
+          },
+        }),
+      },
+    });
+    const schedule = [
+      {elapsedHours: 1, dueAt: '2026-12-10T12:00:00.000Z', remainingMs: 23 * 60 * 60 * 1000},
+      {elapsedHours: 30, dueAt: '2026-12-12T12:00:00.000Z', remainingMs: 42 * 60 * 60 * 1000},
+      {elapsedHours: 80, dueAt: '2026-12-14T12:00:00.000Z', remainingMs: 40 * 60 * 60 * 1000},
+    ];
+
+    for (let index = 0; index < schedule.length; index++) {
+      const item = schedule[index]!;
+      vi.setSystemTime(new Date(signupAt.getTime() + item.elapsedHours * 60 * 60 * 1000));
+      await prisma.workflowExecution.update({
+        where: {id: execution.id},
+        data: {status: WorkflowExecutionStatus.RUNNING, currentStepId: delaySteps[index]!.id},
+      });
+      await WorkflowExecutionService.processStepExecution(execution.id, delaySteps[index]!.id);
+
+      const stepExecution = await prisma.workflowStepExecution.findFirstOrThrow({
+        where: {executionId: execution.id, stepId: delaySteps[index]!.id},
+      });
+      expect((stepExecution.output as {delayAnchor?: string; resumeAt?: string}).delayAnchor).toBe('event.signupAt');
+      expect((stepExecution.output as {delayAnchor?: string; resumeAt?: string}).resumeAt).toBe(item.dueAt);
+      expect(vi.mocked(QueueService.queueWorkflowStep)).toHaveBeenNthCalledWith(
+        index + 1,
+        execution.id,
+        index + 1 < delaySteps.length ? delaySteps[index + 1]!.id : exit.id,
+        item.remainingMs,
+      );
+    }
   });
 
   // ========================================

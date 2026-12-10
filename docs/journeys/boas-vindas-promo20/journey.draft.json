@@ -1,0 +1,186 @@
+{
+  "format": "radar-local-journey-draft/v1",
+  "apiImportable": false,
+  "name": "Boas-vindas | PROMO20",
+  "journeyKey": "welcome-promo20-v1",
+  "status": "DRAFT",
+  "enabled": false,
+  "activationAt": null,
+  "projectId": "0a4f5666-edf1-4112-84e2-c55ef824dd19",
+  "productionWrites": false,
+  "backfill": false,
+  "replayAccumulatedMessagesOnRecovery": false,
+  "coupon": {
+    "code": "PROMO20",
+    "system": "Yampi",
+    "id": 5089604,
+    "description": "Cupom Pop up",
+    "currency": "BRL",
+    "discountType": "fixed_amount",
+    "discountValue": "20.00",
+    "minimumOrderValue": "100.00",
+    "active": true,
+    "expired": false,
+    "accumulate": true,
+    "oncePerCustomer": false,
+    "startsAt": "2025-09-17T00:00:00-03:00",
+    "firstPurchaseRestrictionVerified": false,
+    "firstPurchaseRestriction": null,
+    "shopifyDiscountFound": false,
+    "automaticDiscountLinkVerified": false,
+    "revalidateBeforeDispatch": true,
+    "copyPolicy": "Informar o mínimo e o horário de término. Não afirmar exclusividade, desconto em frete ou validade relativa ao cadastro. Não presumir aplicação automática no checkout.",
+    "endsAt": "2026-12-31T00:00:00-03:00"
+  },
+  "entry": {
+    "source": "shopify-retail-zest-first-purchase-popup",
+    "shop": "z0k9jh-rk.myshopify.com",
+    "sourceTag": "radar_capture_popup",
+    "nativeEventNameProposed": "radar.welcome.promo20.enrolled.v1",
+    "mustHave": [
+      "Cadastro novo confirmado, posterior ao activationAt autorizado no futuro",
+      "Origem popup comprovada; não inferir apenas de customers/create ou de snapshot",
+      "Consentimento comercial atual SUBSCRIBED com consent_updated_at e opt_in_level aceitos pelo validador existente",
+      "Identidade canônica Radar/Plunk sem conflito nem duplicidade",
+      "Elegibilidade central vigente e nenhuma supressão impeditiva",
+      "Ausência de compra paga comprovada; histórico insuficiente não prova primeira compra"
+    ],
+    "signupAt": "Timestamp original de confirmação do cadastro/consentimento do popup, não a hora da sincronização nem customer.created_at genérico",
+    "oncePerContact": true,
+    "canonicalEntryKey": "welcome-promo20-v1:{plunkContactId}",
+    "deduplication": "Reutilizar outbox e identidade canônica existentes; serializar a entrada por contato. allowReentry=false sozinho não garante atomicidade entre webhooks concorrentes.",
+    "record": [
+      "source",
+      "shopifyCustomerId",
+      "consentAt",
+      "optInLevel",
+      "webhookId",
+      "payloadHash",
+      "signupAt",
+      "nativeWorkflowExecutionId"
+    ],
+    "consent": {
+      "reuseExistingCentralValidator": true,
+      "stateExact": "SUBSCRIBED",
+      "optInLevelExact": [
+        "SINGLE_OPT_IN",
+        "CONFIRMED_OPT_IN"
+      ],
+      "consentTimestampRequired": true,
+      "sourceEvidenceRequired": true,
+      "suppressionTakesPrecedence": true,
+      "noSubstringMatching": true
+    }
+  },
+  "schedule": {
+    "anchor": "signupAt",
+    "timezone": "America/Sao_Paulo",
+    "dueAtFormula": "signupAt + offsetHours",
+    "sharedReputationControlMayDefer": true,
+    "preserveOriginalDueAtWhenDeferred": true,
+    "onProjectDisabled": "Não admitir novas execuções nem acumular mensagens para liberação automática",
+    "onBacklog": "Não enviar várias etapas vencidas em sequência. Sem replay automático após recuperação; manter saída/cancelamento com motivo e preservar histórico.",
+    "nativeDelayLimitation": "DELAY é relativo à execução da etapa. Uma cadeia 24/48/48 não assegura os horários absolutos solicitados. Reaproveitar triggered_at e available_at do scheduler/outbox Radar, sem novo motor."
+  },
+  "steps": [
+    {
+      "key": "coupon",
+      "offsetHours": 0,
+      "templateRef": "welcome-promo20-01",
+      "purpose": "Entregar PROMO20 e condições confirmadas"
+    },
+    {
+      "key": "brand",
+      "offsetHours": 24,
+      "templateRef": "welcome-promo20-02",
+      "purpose": "Apresentar a marca e a proposta das peças"
+    },
+    {
+      "key": "bestsellers",
+      "offsetHours": 72,
+      "templateRef": "welcome-promo20-03",
+      "purpose": "Levar à vitrine de mais vendidos e à comunidade oficial, sem depoimentos inventados"
+    },
+    {
+      "key": "reminder",
+      "offsetHours": 120,
+      "templateRef": "welcome-promo20-04",
+      "purpose": "Lembrar os R$ 20 OFF, sem urgência artificial"
+    }
+  ],
+  "exitOn": [
+    "confirmed_paid_purchase",
+    "unsubscribe",
+    "hard_bounce",
+    "complaint",
+    "blocking_suppression",
+    "invalid_or_conflicting_identity",
+    "coupon_expired_or_inactive"
+  ],
+  "paymentEvidence": {
+    "primary": {
+      "source": "Shopify varejo",
+      "topic": "orders/paid",
+      "financialStatus": "PAID"
+    },
+    "secondary": "Evento financeiro Yampi explicitamente pago, com pedido e identidade reconciliados pela integração existente",
+    "notSufficient": [
+      "authorized",
+      "pending",
+      "invoiced",
+      "delivered",
+      "approved sem evidência financeira de origem"
+    ],
+    "deduplicateAcrossSystems": true
+  },
+  "beforeEveryDispatch": [
+    "Revalidar consentimento e supressões pela regra central existente, sem aprovação manual individual",
+    "Revalidar compra confirmada, inclusive após enfileiramento e imediatamente antes do despacho",
+    "Revalidar cupom, validade e condições da oferta",
+    "Respeitar projeto disabled e AUTO_PROJECT_DISABLE",
+    "Reservar capacidade compartilhada de marketing e respeitar o mesmo espaçamento global de lotes",
+    "Cancelar apenas o contato/etapa inelegível; não bloquear toda a audiência"
+  ],
+  "nativeDelivery": {
+    "engine": "Plunk Workflow",
+    "stepType": "SEND_EMAIL",
+    "templateType": "MARKETING",
+    "sourceType": "WORKFLOW",
+    "recipientType": "CONTACT",
+    "allowReentry": false,
+    "tracking": "Nativo do Plunk",
+    "unsubscribePlaceholder": "{{unsubscribeUrl}}",
+    "headers": "Preservar List-Unsubscribe e List-Unsubscribe-Post gerados nativamente; não sobrescrever",
+    "footer": "Rodapé institucional incluído nos HTMLs. Conferir a compilação para não acrescentar um segundo rodapé automático. Não desativar o descadastro nem os cabeçalhos."
+  },
+  "reputation": {
+    "reuseExistingControl": true,
+    "enabled": true,
+    "rollingWindowHours": 24,
+    "commercialLimit": 500,
+    "batchSize": 100,
+    "minimumBatchIntervalMinutes": 60,
+    "automaticIncrease": false,
+    "autoProjectDisable": true,
+    "changeProductionSettings": false
+  },
+  "notYetConnected": [
+    "Entrada nativa Plunk por cadastro popup com consentimento e deduplicação atômica",
+    "Relógio absoluto do Radar ligado às etapas nativas, com eventos duráveis e correlação à execução",
+    "Saída/cancelamento por compra confirmada e revalidação financeira no despacho",
+    "Publicação futura do gate compartilhado100/60 implementado e testado localmente, sem alteração de configurações",
+    "Tratamento de rodapé automático para evitar duplicidade na compilação",
+    "Confirmação da regra de primeira compra no cupom Yampi"
+  ],
+  "implementationStatus": {
+    "radarAdapter": "local_tested_disconnected",
+    "nativeSharedBatchGate": "local_tested_not_deployed",
+    "nativeFinalExecutionCancellation": "local_tested_not_deployed",
+    "nativePaymentAndOfferFinalRevalidation": "not_wired",
+    "tests": {
+      "radar": 113,
+      "plunk": 35,
+      "actualPostgresOutboxChecks": 6
+    }
+  }
+}
