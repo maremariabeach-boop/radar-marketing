@@ -11,8 +11,8 @@
       "ref": "welcome-promo20-01",
       "name": "Boas-vindas | PROMO20 — 1",
       "offsetHoursFromSignup": 0,
-      "subject": "Seu cupom PROMO20 chegou: R$ 20 OFF",
-      "preheader": "Boas-vindas à Maré Maria. Use PROMO20 em pedidos a partir de R$ 100.",
+      "subject": "Boas-vindas à Maré Maria: lembrete do PROMO20",
+      "preheader": "Você recebeu PROMO20 no pop-up. Relembre os R$ 20 OFF em pedidos a partir de R$ 100.",
       "type": "MARKETING",
       "htmlPath": "templates/01-cupom.html"
     },

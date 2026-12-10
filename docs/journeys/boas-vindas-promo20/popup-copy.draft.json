@@ -4,11 +4,11 @@
   "heading": "R$ 20 OFF no seu primeiro pedido",
   "body": "Cadastre-se para receber o cupom PROMO20 e novidades da Maré Maria por e-mail.",
   "button": "Quero meu cupom",
-  "conditions": "R$ 20 de desconto em pedidos a partir de R$ 100. Término do cupom: 31/12/2026 às 00h, horário de Brasília.",
-  "successMessage": "Cadastro recebido. Confira seu e-mail para acompanhar a confirmação e as novidades da Maré Maria.",
+  "conditions": "R$ 20 de desconto em pedidos a partir de R$ 100. Exclusivo para primeira compra. Término do cupom: 31/12/2026 às 00h, horário de Brasília.",
+  "successMessage": "PROMO20\nR$ 20 DE DESCONTO\nEm pedidos a partir de R$ 100\nExclusivo para primeira compra.",
   "sourceTag": "radar_capture_popup",
   "consentPolicy": "Informar a finalidade comercial claramente. Registrar o estado, o nível e o horário de consentimento retornados pela Shopify. A tag e a exibição desta proposta não substituem o consentimento confirmado.",
-  "firstPurchaseRestrictionVerified": false,
+  "firstPurchaseRestrictionVerified": true,
   "deliveryNotActive": true,
-  "note": "Texto proposto, sem publicação. Conferir a regra de primeira compra e a entrega efetiva antes de prometer envio imediato no tema."
+  "note": "Rascunho sem publicação. Condição de primeira compra confirmada pela proprietária; a mensagem só apresenta o cupom após sucesso do formulário."
 }

@@ -21,7 +21,6 @@ import {buildEmailFieldsUpdate} from '../utils/modelUpdate.js';
 
 import {BillingLimitService} from './BillingLimitService.js';
 import {DomainService} from './DomainService.js';
-import {buildEmailHeaders, classifyEmail} from './EmailHeaderService.js';
 import {EmailService} from './EmailService.js';
 import {NtfyService} from './NtfyService.js';
 import {QueueService} from './QueueService.js';
@@ -29,7 +28,6 @@ import {ReputationControlService} from './ReputationControlService.js';
 import {SegmentService} from './SegmentService.js';
 import {Keys} from './keys.js';
 import {DASHBOARD_URI, STRIPE_ENABLED} from '../app/constants.js';
-import {sendRawEmail} from './SESService.js';
 
 const BATCH_SIZE = 500; // Number of emails to process per batch (increased for better performance)
 
@@ -1445,42 +1443,48 @@ export class CampaignService {
   public static async sendTest(projectId: string, campaignId: string, testEmail: string): Promise<void> {
     const campaign = await this.get(projectId, campaignId);
 
+    // Give a disabled project the operationally correct 403 response before
+    // validating the recipient. dispatchTest repeats this check at the send
+    // boundary to cover a project disabled between these two operations.
+    const projectState = await prisma.project.findUnique({
+      where: {id: projectId},
+      select: {disabled: true},
+    });
+    if (!projectState) {
+      throw new HttpException(404, 'Project not found');
+    }
+    if (projectState.disabled) {
+      throw new HttpException(403, 'Project is disabled');
+    }
+
     // Verify domain is registered and verified before sending
     await DomainService.verifyEmailDomain(campaign.from, projectId);
 
-    // Mirror the production campaign classification so the preview carries the
-    // same commercial headers. Test emails use the raw body without the
-    // unsubscribe footer, so there is no unsubscribe URL to advertise.
-    const emailClass = classifyEmail({
-      sourceType: EmailSourceType.CAMPAIGN,
-      isCampaign: true,
-      campaignType: campaign.type,
+    // If the test recipient is already a project contact, queue the preview
+    // through the normal email processor. This gives template variables (including
+    // contact-scoped unsubscribe URLs), reputation reservations, tracking, and
+    // SNS events the same path as a real campaign send, without associating it
+    // with the draft campaign or changing the contact.
+    const contact = await prisma.contact.findFirst({
+      where: {projectId, email: {equals: testEmail, mode: 'insensitive'}},
+      select: {id: true},
     });
+    if (!contact) {
+      throw new HttpException(400, 'Test recipient must be an existing project contact to preserve unsubscribe and suppression controls.');
+    }
 
-    // Prepare the email content (no variable replacement for test emails)
+    // Keep test sends bounded by the dedicated rolling test quota. The queued
+    // path also passes through the production worker's shared reputation guard.
     await ReputationControlService.dispatchTest(projectId, async project => {
-      return sendRawEmail({
-        from: {
-          name: campaign.fromName || project.name || 'Plunk',
-          email: campaign.from,
-        },
-        to: [testEmail],
-        content: {
-          subject: `[TEST] ${campaign.subject}`,
-          html: campaign.body,
-        },
-        reply: campaign.replyTo || undefined,
-        headers: buildEmailHeaders({
-          emailClass,
-          isCampaign: true,
-          customHeaders: {
-            'X-Plunk-Test': 'true',
-            // SES publishes this tag with tracked preview events. The webhook
-            // acknowledges them because previews do not create recipient rows.
-            'X-SES-MESSAGE-TAGS': 'plunk-test=true',
-          },
-        }),
-        tracking: true,
+      await EmailService.sendCampaignEmail({
+        projectId,
+        contactId: contact.id,
+        subject: `[TEST] ${campaign.subject}`,
+        body: campaign.body,
+        from: campaign.from,
+        fromName: campaign.fromName || project.name || 'Plunk',
+        replyTo: campaign.replyTo || undefined,
+        headers: {'X-Plunk-Test': 'true'},
       });
     });
   }

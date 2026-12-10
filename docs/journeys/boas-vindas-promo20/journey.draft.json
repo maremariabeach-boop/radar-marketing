@@ -24,12 +24,12 @@
     "accumulate": true,
     "oncePerCustomer": false,
     "startsAt": "2025-09-17T00:00:00-03:00",
-    "firstPurchaseRestrictionVerified": false,
-    "firstPurchaseRestriction": null,
+    "firstPurchaseRestrictionVerified": true,
+    "firstPurchaseRestriction": "Exclusivo para primeira compra, conforme confirmação da proprietária.",
     "shopifyDiscountFound": false,
     "automaticDiscountLinkVerified": false,
     "revalidateBeforeDispatch": true,
-    "copyPolicy": "Informar o mínimo e o horário de término. Não afirmar exclusividade, desconto em frete ou validade relativa ao cadastro. Não presumir aplicação automática no checkout.",
+    "copyPolicy": "Informar exclusividade para primeira compra conforme confirmação da proprietária, o mínimo e o horário de término. Não afirmar desconto em frete ou aplicação automática no checkout.",
     "endsAt": "2026-12-31T00:00:00-03:00"
   },
   "entry": {
@@ -80,14 +80,14 @@
     "preserveOriginalDueAtWhenDeferred": true,
     "onProjectDisabled": "Não admitir novas execuções nem acumular mensagens para liberação automática",
     "onBacklog": "Não enviar várias etapas vencidas em sequência. Sem replay automático após recuperação; manter saída/cancelamento com motivo e preservar histórico.",
-    "nativeDelayLimitation": "DELAY é relativo à execução da etapa. Uma cadeia 24/48/48 não assegura os horários absolutos solicitados. Reaproveitar triggered_at e available_at do scheduler/outbox Radar, sem novo motor."
+    "nativeDelayLimitation": "Plunk nativo oferece âncora event.signupAt. Configurar os delays de 24, 72 e 120 horas a partir do cadastro original; o worker calcula signupAt + offsetHours. Não adicionar scheduler externo."
   },
   "steps": [
     {
       "key": "coupon",
       "offsetHours": 0,
       "templateRef": "welcome-promo20-01",
-      "purpose": "Entregar PROMO20 e condições confirmadas"
+      "purpose": "Relembrar o benefício PROMO20 já apresentado no pop-up"
     },
     {
       "key": "brand",
@@ -169,8 +169,7 @@
     "Relógio absoluto do Radar ligado às etapas nativas, com eventos duráveis e correlação à execução",
     "Saída/cancelamento por compra confirmada e revalidação financeira no despacho",
     "Publicação futura do gate compartilhado100/60 implementado e testado localmente, sem alteração de configurações",
-    "Tratamento de rodapé automático para evitar duplicidade na compilação",
-    "Confirmação da regra de primeira compra no cupom Yampi"
+    "Tratamento de rodapé automático para evitar duplicidade na compilação"
   ],
   "implementationStatus": {
     "radarAdapter": "local_tested_disconnected",

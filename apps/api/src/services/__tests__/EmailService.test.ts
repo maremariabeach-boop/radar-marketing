@@ -860,6 +860,25 @@ describe('SES header serialization', () => {
     return {headerSection, body: bodyParts.join('\n\n')};
   }
 
+  it('preserves UTF-8 HTML text and attributes in the MIME body', async () => {
+    const {sendRawEmail: realSendRawEmail, ses} = await vi.importActual<typeof import('../SESService')>('../SESService');
+    const html = '<img alt="Maré Maria Moda Fitness"><p>Você recebeu novidades</p>';
+
+    await realSendRawEmail({
+      from: {name: 'Sender', email: 'sender@example.com'},
+      to: ['recipient@example.com'],
+      content: {subject: 'Teste UTF-8', html},
+    });
+
+    const callArgs = (ses.sendRawEmail as Mock).mock.calls[0][0];
+    const rawMessage = new TextDecoder().decode(callArgs.RawMessage.Data);
+    const encodedPart = rawMessage.match(/Content-Type: text\/html; charset=utf-8\r?\nContent-Transfer-Encoding: base64\r?\n\r?\n([\s\S]*?)\r?\n--/);
+
+    expect(encodedPart).not.toBeNull();
+    const decodedHtml = Buffer.from(encodedPart![1]!.replace(/\s/g, ''), 'base64').toString('utf8');
+    expect(decodedHtml).toBe(html);
+  });
+
   it('serializes every provided header into the header section, not the body', async () => {
     const bulkHeaders = {
       'List-Unsubscribe': '<https://app.example.com/unsubscribe/contact-123>',

@@ -1,6 +1,7 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {CampaignAudienceType, CampaignStatus, TemplateType} from '@plunk/db';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {CampaignAudienceType, CampaignStatus, EmailSourceType, EmailStatus, TemplateType} from '@plunk/db';
 import {CampaignService} from '../CampaignService';
+import {QueueService} from '../QueueService';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 
 const {sendRawEmailMock} = vi.hoisted(() => ({sendRawEmailMock: vi.fn()}));
@@ -21,6 +22,8 @@ describe('CampaignService', () => {
   let projectId: string;
   const prisma = getPrismaClient();
 
+  afterEach(() => vi.restoreAllMocks());
+
   beforeEach(async () => {
     const {project} = await factories.createUserWithProject();
     projectId = project.id;
@@ -28,28 +31,31 @@ describe('CampaignService', () => {
   });
 
   describe('sendTest', () => {
-    it('dispatches a tagged, tracked preview through the central test quota without creating a campaign send', async () => {
+    it('queues a contact preview for tracking without associating it with the draft campaign', async () => {
       await factories.createDomain({projectId, domain: 'example.com', verified: true});
       const campaign = await factories.createCampaign({
         projectId,
-        type: TemplateType.HEADLESS,
         from: 'campaign@example.com',
       });
+      const contact = await factories.createContact({projectId, email: 'preview@example.net', subscribed: true});
+      const queueSpy = vi.spyOn(QueueService, 'queueEmail').mockResolvedValue(
+        {} as Awaited<ReturnType<typeof QueueService.queueEmail>>,
+      );
 
       await CampaignService.sendTest(projectId, campaign.id, 'preview@example.net');
 
-      expect(sendRawEmailMock).toHaveBeenCalledOnce();
-      const [message] = sendRawEmailMock.mock.calls[0]!;
-      expect(message).toMatchObject({
-        to: ['preview@example.net'],
-        content: {subject: `[TEST] ${campaign.subject}`, html: campaign.body},
-        tracking: true,
+      const [email] = await prisma.email.findMany({where: {projectId}});
+      expect(email).toMatchObject({
+        contactId: contact.id,
+        subject: `[TEST] ${campaign.subject}`,
+        body: campaign.body,
+        campaignId: null,
+        sourceType: EmailSourceType.CAMPAIGN,
+        status: EmailStatus.PENDING,
+        headers: {'X-Plunk-Test': 'true'},
       });
-      expect(message.headers).toMatchObject({
-        'X-Plunk-Test': 'true',
-        'X-SES-MESSAGE-TAGS': 'plunk-test=true',
-      });
-      expect(await prisma.email.count({where: {projectId}})).toBe(0);
+      expect(queueSpy).toHaveBeenCalledWith(email.id, EmailSourceType.CAMPAIGN, undefined);
+      expect(sendRawEmailMock).not.toHaveBeenCalled();
       expect((await CampaignService.get(projectId, campaign.id)).status).toBe(CampaignStatus.DRAFT);
     });
 
@@ -63,6 +69,18 @@ describe('CampaignService', () => {
       });
 
       expect(sendRawEmailMock).not.toHaveBeenCalled();
+    });
+
+    it('rejects a preview recipient that is not a project contact', async () => {
+      await factories.createDomain({projectId, domain: 'example.com', verified: true});
+      const campaign = await factories.createCampaign({projectId, from: 'campaign@example.com'});
+
+      await expect(CampaignService.sendTest(projectId, campaign.id, 'outside@example.net')).rejects.toMatchObject({
+        code: 400,
+      });
+
+      expect(sendRawEmailMock).not.toHaveBeenCalled();
+      expect(await prisma.email.count({where: {projectId}})).toBe(0);
     });
   });
 

@@ -160,12 +160,16 @@ Content-Type: ${rootContentType}${extraHeaders}
     rawMessage += `Content-Type: multipart/alternative; boundary="${altBoundary}"\n\n`;
   }
 
-  // The alternative part content (always contains HTML)
+  // The alternative part content (always contains HTML). HTML contains UTF-8
+  // text and attributes (for example accented logo alt text); declaring it
+  // as 7bit corrupts those bytes in transit. Base64 preserves the original
+  // UTF-8 payload and keeps each MIME line within the RFC limit.
+  const encodedHtml = Buffer.from(content.html, 'utf8').toString('base64');
   rawMessage += `--${altBoundary}
 Content-Type: text/html; charset=utf-8
-Content-Transfer-Encoding: 7bit
+Content-Transfer-Encoding: base64
 
-${breakLongLines(content.html, 500)}
+${breakLongLines(encodedHtml, 76, true)}
 --${altBoundary}--
 `;
 

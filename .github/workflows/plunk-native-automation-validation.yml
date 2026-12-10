@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - codex/plunk-native-automation-pr
+      - codex/plunk-email-preview-fixes
   pull_request:
     branches:
       - main
@@ -20,7 +21,7 @@ permissions:
 
 jobs:
   validate:
-    if: github.event_name == 'push' || github.head_ref == 'codex/plunk-native-automation-pr'
+    if: github.event_name == 'push' || github.head_ref == 'codex/plunk-native-automation-pr' || github.head_ref == 'codex/plunk-email-preview-fixes'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:

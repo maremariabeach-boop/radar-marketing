@@ -2,7 +2,7 @@
 
 Atualização da integração operacional: consulte [OPERACIONAL.md](OPERACIONAL.md). O diagnóstico abaixo documenta o rascunho inicial; os patches posteriores e suas validações estão separados naquele relatório.
 
-Preparação de 09/12/2026, na branch isolada `codex/welcome-promo20-draft`, baseada no commit homologado `bb97170054888687cceeee3d0b82adfd89abf600`. Nenhum código de aplicação foi alterado. Nenhuma automação, campanha ou template foi criado em produção. O projeto original deve permanecer `disabled=true`, `disabledReason=EMAIL_REPUTATION`.
+Preparação local; projeto reativado administrativamente e automações comerciais desativadas. Este rascunho não altera produção.
 
 Abra [preview.html](preview.html) para revisar os quatro HTMLs. O seletor desktop/mobile altera somente a prévia local. O link de descadastro é uma variável nativa não resolvida, não um endereço estático. Não há rotina de envio ou upload neste pacote. Os JSONs descrevem o rascunho; **não são payloads importáveis pela API do Plunk**.
 
@@ -10,7 +10,7 @@ Abra [preview.html](preview.html) para revisar os quatro HTMLs. O seletor deskto
 
 | Etapa | Horário a partir do cadastro original | Conteúdo | Arquivo |
 |---|---:|---|---|
-| 1 | Imediatamente | Cupom PROMO20: R$ 20 em pedido a partir de R$ 100 | `templates/01-cupom.html` |
+| 1 | Imediatamente | Boas-vindas e lembrete do benefício PROMO20 já apresentado no pop-up | templates/01-cupom.html |
 | 2 | +24 horas | Marca, peças e rotina | `templates/02-marca.html` |
 | 3 | +72 horas | Vitrine de mais vendidos e comunidade oficial | `templates/03-favoritos.html` |
 | 4 | +120 horas | Lembrete dos R$ 20 OFF | `templates/04-lembrete.html` |
@@ -31,12 +31,12 @@ O código não foi encontrado nos descontos Shopify. O checkout publicado utiliz
 | Uma vez por cliente | `once_per_customer=false` |
 | Início | 17/09/2025 às 00h BRT |
 | Término | **31/12/2026 às 00h BRT** — não significa o final desse dia |
-| Restrição real à primeira compra | **Não comprovada pela resposta da API** |
+| Restrição à primeira compra | Confirmada pela proprietária; sem reconsulta Yampi nesta etapa |
 | Link de aplicação automática Shopify → Yampi | Não validado; rascunhos mostram o código para usar no checkout |
 
-A [documentação Yampi sobre cupons](https://help.yampi.com.br/pt-BR/articles/6067052-como-criar-um-cupom-de-desconto) explica a cumulatividade com promoções. A [regra de primeira compra](https://help.yampi.com.br/pt-BR/articles/6067088-como-criar-um-cupom-de-desconto-para-a-primeira-compra) é distinta do limite de uma utilização por cliente. Não inferir uma da outra. A API documenta `newsletter` como atributo de newsletter, não como prova daquela restrição. O acesso ao painel Yampi abriu a tela de login; nenhuma configuração foi alterada.
+A proprietária confirmou que o PROMO20 está configurado para primeira compra. Essa confirmação é a evidência usada aqui; não reconsultei nem alterei a Yampi. Uso único por cliente é um controle diferente, e a consulta anterior não confirmou essa opção como ativa.
 
-O texto foi preparado para uma jornada destinada a novos cadastros sem compra paga identificada. Não afirma que a Yampi impede tecnicamente toda reutilização. Antes da ativação futura será necessário confirmar a regra de primeira compra no painel e revalidar condições e validade. O término atual torna esta oferta inadequada para uma automação permanente sem revisão futura; não foi presumido prazo individual de cinco dias para o cupom.
+A jornada usa PROMO20 como benefício já exibido pelo pop-up e apenas o relembra por e-mail. A restrição de primeira compra foi confirmada pela proprietária. A integração deve revalidar disponibilidade e validade antes de cada envio; o término conhecido é 31/12/2026 às 00h BRT.
 
 ## Diagnóstico da captura e da integração existente
 
