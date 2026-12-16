@@ -126,6 +126,8 @@ export const SMTP_ENABLED =
 export const PLUNK_API_KEY = validateEnv('PLUNK_API_KEY', '');
 export const PLUNK_FROM_ADDRESS = validateEnv('PLUNK_FROM_ADDRESS', '');
 export const PLUNK_ENABLED = PLUNK_API_KEY !== '' && PLUNK_FROM_ADDRESS !== '';
+// Native campaign sends are disabled by default; controlled and test sends are unaffected.
+export const PLUNK_NATIVE_CAMPAIGN_SEND_ENABLED = validateEnv('PLUNK_NATIVE_CAMPAIGN_SEND_ENABLED', 'false') === 'true';
 
 // Security (optional)
 // Controls whether projects are automatically disabled when bounce/complaint rate thresholds are exceeded

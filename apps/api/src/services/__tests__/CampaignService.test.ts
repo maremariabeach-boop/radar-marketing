@@ -12,6 +12,7 @@ vi.mock('../../app/constants.js', async () => {
   const actual = await vi.importActual('../../app/constants.js');
   return {
     ...actual,
+    PLUNK_NATIVE_CAMPAIGN_SEND_ENABLED: true,
     STRIPE_ENABLED: true,
     STRIPE_SK: 'sk_test_mock_key_for_testing',
   };
