@@ -5,6 +5,8 @@ import {CampaignService} from '../CampaignService.js';
 import {QueueService} from '../QueueService.js';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 
+const {sendRawEmailMock} = vi.hoisted(() => ({sendRawEmailMock: vi.fn()}));
+vi.mock('../SESService.js', () => ({sendRawEmail: sendRawEmailMock}));
 vi.mock('../../app/constants.js', async () => ({
   ...(await vi.importActual('../../app/constants.js')),
   PLUNK_NATIVE_CAMPAIGN_SEND_ENABLED: false,
@@ -60,5 +62,16 @@ describe('native campaign sending disabled', () => {
     });
     expect(scheduleCampaign).not.toHaveBeenCalled();
     expect(queueCampaignBatch).not.toHaveBeenCalled();
+  });
+
+  it('keeps individual test sends available while campaign sending is disabled', async () => {
+    await factories.createDomain({projectId, domain: 'example.com', verified: true});
+    const campaign = await factories.createCampaign({projectId, from: 'campaign@example.com'});
+    sendRawEmailMock.mockReset().mockResolvedValue({messageId: 'preview-test'});
+
+    await CampaignService.sendTest(projectId, campaign.id, 'preview@example.net');
+
+    expect(sendRawEmailMock).toHaveBeenCalledOnce();
+    expect((await prisma.campaign.findUniqueOrThrow({where: {id: campaign.id}})).status).toBe(CampaignStatus.DRAFT);
   });
 });

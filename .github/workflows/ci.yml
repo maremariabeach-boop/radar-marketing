@@ -120,7 +120,12 @@ jobs:
           DIRECT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/plunk_test
 
       - name: Run native campaign send guard tests
-        run: yarn test:run apps/api/src/services/__tests__/CampaignService.nativeSendDisabled.test.ts
+        run: >-
+          yarn test:run
+          apps/api/src/services/__tests__/CampaignService.nativeSendDisabled.test.ts
+          apps/api/src/services/__tests__/CampaignService.test.ts
+          apps/api/src/services/__tests__/TemplateService.test.ts
+          -t "native campaign sending disabled|sendTest|should create a campaign|should update a draft campaign|should create template|should default to MARKETING"
         env:
           NODE_ENV: test
 
