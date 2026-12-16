@@ -15,10 +15,10 @@ jobs:
     runs-on: ubuntu-latest
 
     # Service containers for database and Redis.
-    # S3Mock runs as a step instead so its initial bucket can be configured.
+    # SeaweedFS runs as a step to provide the S3-compatible test endpoint.
     services:
       postgres:
-        image: postgres:16-alpine
+        image: public.ecr.aws/docker/library/postgres:16-alpine
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -32,7 +32,7 @@ jobs:
           - 5432:5432
 
       redis:
-        image: redis:7-alpine
+        image: public.ecr.aws/docker/library/redis:7-alpine
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -81,7 +81,7 @@ jobs:
           # Security
           JWT_SECRET=test-jwt-secret-for-ci-only
 
-          # S3 (S3Mock)
+          # S3 (SeaweedFS test gateway)
           S3_ENDPOINT=http://localhost:9000
           S3_ACCESS_KEY_ID=plunk
           S3_ACCESS_KEY_SECRET=plunkminiopass
@@ -128,23 +128,24 @@ jobs:
         env:
           NODE_ENV: test
 
-      - name: Start S3Mock
+      - name: Start SeaweedFS S3 gateway
         run: |
-          # Adobe S3Mock replaces the unavailable anonymous MinIO registry images.
-          # Pre-create the bucket so application startup only needs HeadBucket; S3Mock
-          # intentionally does not implement PutBucketPolicy.
-          docker run -d --name s3mock -p 9000:9090 \
-            -e COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS=uploads \
-            docker.io/adobe/s3mock:5.2.3
-          for i in $(seq 1 30); do
-            if curl -fsS http://localhost:9000/favicon.ico >/dev/null 2>&1; then
-              echo "S3Mock is ready"
+          # Use the project's official GHCR image to avoid Docker Hub pull credentials/rate limits.
+          # weed mini starts a local S3 gateway and creates the uploads bucket from S3_BUCKET.
+          docker run -d --name seaweedfs -p 9000:8333 \
+            -e AWS_ACCESS_KEY_ID=plunk \
+            -e AWS_SECRET_ACCESS_KEY=plunkminiopass \
+            -e S3_BUCKET=uploads \
+            ghcr.io/chrislusf/seaweedfs:4.57
+          for i in $(seq 1 45); do
+            if curl --max-time 2 -sS -o /dev/null http://localhost:9000/; then
+              echo "SeaweedFS S3 gateway is ready"
               exit 0
             fi
             sleep 2
           done
-          echo "S3Mock failed to become ready"
-          docker logs s3mock
+          echo "SeaweedFS S3 gateway failed to become ready"
+          docker logs seaweedfs
           exit 1
 
       - name: Run tests
