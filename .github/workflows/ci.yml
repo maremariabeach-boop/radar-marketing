@@ -119,6 +119,11 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/plunk_test
           DIRECT_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/plunk_test
 
+      - name: Run native campaign send guard tests
+        run: yarn test:run apps/api/src/services/__tests__/CampaignService.nativeSendDisabled.test.ts
+        env:
+          NODE_ENV: test
+
       - name: Start MinIO
         run: |
           docker run -d --name minio -p 9000:9000 \
