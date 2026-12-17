@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 2140f2dcaa9ff1634b121a12a39d9605dba443b8
+          ref: 394312712e14301d43b6d9635a91c03a4461ba33
           persist-credentials: false
       - name: Free runner disk space
         run: |
