@@ -15,7 +15,7 @@ import signale from 'signale';
 
 import {prisma} from '../database/prisma.js';
 import {redis} from '../database/redis.js';
-import {HttpException} from '../exceptions/index.js';
+import {ErrorCode, HttpException} from '../exceptions/index.js';
 import type {ListSort} from '../utils/listSort.js';
 import {buildEmailFieldsUpdate} from '../utils/modelUpdate.js';
 
@@ -28,7 +28,7 @@ import {QueueService} from './QueueService.js';
 import {ReputationControlService} from './ReputationControlService.js';
 import {SegmentService} from './SegmentService.js';
 import {Keys} from './keys.js';
-import {DASHBOARD_URI, STRIPE_ENABLED} from '../app/constants.js';
+import {DASHBOARD_URI, PLUNK_NATIVE_CAMPAIGN_SEND_ENABLED, STRIPE_ENABLED} from '../app/constants.js';
 import {sendRawEmail} from './SESService.js';
 
 const BATCH_SIZE = 500; // Number of emails to process per batch (increased for better performance)
@@ -521,6 +521,14 @@ export class CampaignService {
    * Send campaign immediately or schedule for later
    */
   public static async send(projectId: string, campaignId: string, scheduledFor?: Date): Promise<Campaign> {
+    if (!PLUNK_NATIVE_CAMPAIGN_SEND_ENABLED) {
+      throw new HttpException(
+        409,
+        'Native campaign sending is disabled. Use the controlled sending integration.',
+        ErrorCode.NATIVE_CAMPAIGN_SEND_DISABLED,
+      );
+    }
+
     const campaign = await this.get(projectId, campaignId);
 
     // Validate status
@@ -608,6 +616,14 @@ export class CampaignService {
    * Now uses cursor-based pagination for better performance with large recipient lists
    */
   public static async startSending(projectId: string, campaignId: string, recipientCount?: number): Promise<void> {
+    if (!PLUNK_NATIVE_CAMPAIGN_SEND_ENABLED) {
+      throw new HttpException(
+        409,
+        'Native campaign sending is disabled. Use the controlled sending integration.',
+        ErrorCode.NATIVE_CAMPAIGN_SEND_DISABLED,
+      );
+    }
+
     const campaign = await this.get(projectId, campaignId);
 
     // Validate status
