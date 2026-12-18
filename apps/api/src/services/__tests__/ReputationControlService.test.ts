@@ -1,8 +1,10 @@
 import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {CampaignStatus, EmailSourceType, EmailStatus, ReputationReservationStatus} from '@plunk/db';
 
 import {redis} from '../../database/redis';
+import {prisma as servicePrisma} from '../../database/prisma';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {ReputationControlService} from '../ReputationControlService';
 import {Keys} from '../keys';
@@ -184,6 +186,49 @@ describe('ReputationControlService', () => {
     expect(next).toMatchObject({enabled: true, allowed: false, defer: true});
     expect((await ReputationControlService.getSettings(projectId))?.pauseReason).toContain('Eventos SES');
     expect((await ReputationControlService.getStatus(projectId)).missingSesEvents).toBe(1);
+  });
+
+  it('defers a closed reservation transaction before SES without consuming capacity', async () => {
+    const contact = await factories.createContact({projectId});
+    const email = await factories.createEmail(projectId, contact.id, {sourceType: EmailSourceType.CAMPAIGN});
+    const spy = vi.spyOn(servicePrisma, '$transaction').mockRejectedValueOnce(Object.assign(new Error('expired'), {code: 'P2028'}));
+    try {
+      expect(await ReputationControlService.reserveDispatch({projectId, emailId: email.id, campaignId: null})).toMatchObject({
+        enabled: true, allowed: false, defer: true,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await prisma.reputationReservation.findUnique({where: {emailId: email.id}})).toBeNull();
+  });
+
+  it('reconciles only verified historical message IDs within the scoped project and timestamps', async () => {
+    const sql = readFileSync(new URL('../../../../../packages/db/prisma/migrations/20261218170000_reconcile_verified_sns_receipts/migration.sql', import.meta.url), 'utf8');
+    const statement = sql.slice(sql.indexOf('WITH verified_receipts'), sql.lastIndexOf('COMMIT;')).trim();
+    // Isolated temporary tables deliberately shadow production-shaped table names for
+    // this one transaction; neither real project data nor the fixture ledger is changed.
+    const rows = await prisma.$transaction(async tx => {
+      await tx.$executeRawUnsafe('CREATE TEMP TABLE "emails" ("id" text, "projectId" text, "messageId" text, "sentAt" timestamp) ON COMMIT DROP');
+      await tx.$executeRawUnsafe('CREATE TEMP TABLE "reputation_reservations" ("emailId" text, "projectId" text, "status" text, "acceptedAt" timestamp, "snsEventAt" timestamp, "updatedAt" timestamp) ON COMMIT DROP');
+      await tx.$executeRawUnsafe(`
+        INSERT INTO "emails" VALUES
+          ('match','0a4f5666-edf1-4112-84e2-c55ef824dd19','010301a284b8efb4-dc599e76-8a01-475b-a8c4-7deb072391ab-000000','2026-12-17 15:57:25'),
+          ('other','other-project','010301a284b7b9f7-525cd92d-2a15-4fdd-ada5-26f492151678-000000','2026-12-17 15:56:07'),
+          ('old','0a4f5666-edf1-4112-84e2-c55ef824dd19','010301a284b62bbe-fce85ab9-de68-4992-abf0-d0669e2481f1-000000','2026-12-16 15:54:23'),
+          ('unmatched','0a4f5666-edf1-4112-84e2-c55ef824dd19','not-observed','2026-12-17 15:54:23'),
+          ('unknown','0a4f5666-edf1-4112-84e2-c55ef824dd19','010301a284b374d0-cae8720d-6cc1-4a82-8497-9e757dde632a-000000','2026-12-17 15:51:25')
+      `);
+      await tx.$executeRawUnsafe(`
+        INSERT INTO "reputation_reservations"
+        SELECT "id", "projectId", CASE WHEN "id"='unknown' THEN 'UNKNOWN' ELSE 'ACCEPTED' END, "sentAt", NULL, "sentAt" FROM "emails"
+      `);
+      await tx.$executeRawUnsafe(statement);
+      return tx.$queryRawUnsafe<Array<{emailId: string; snsEventAt: Date | null; status: string}>>(
+        'SELECT "emailId", "snsEventAt", "status" FROM "reputation_reservations" ORDER BY "emailId"',
+      );
+    });
+    expect(rows.filter(r => r.snsEventAt !== null).map(r => r.emailId)).toEqual(['match']);
+    expect(rows.find(r => r.emailId === 'unknown')?.status).toBe('UNKNOWN');
   });
 
   it('retains an orphaned reservation and pauses safely after a worker restart', async () => {
