@@ -41,6 +41,12 @@ import {CatchAsync} from '../utils/asyncHandler.js';
  * Statuses not listed here (PENDING, SENDING, FAILED, RECEIVED) are outside this handler's
  * concern; it is only ever called with the five SES event outcomes.
  */
+// A verified notification can beat the worker's SES message-id database write.
+// SNS treats HTTP 404 as permanent; 5xx asks it to retry. Only recent known outbound
+// events are retried, so permanently unrelated historical events still return 404.
+const SES_OUTBOUND_EVENTS = new Set(['Send', 'Delivery', 'Open', 'Click', 'Bounce', 'Complaint']);
+const SES_CORRELATION_RETRY_MS = 15 * 60 * 1000;
+
 const STATUS_RANK: Partial<Record<EmailStatus, number>> = {
   [EmailStatus.SENT]: 1,
   [EmailStatus.DELIVERED]: 2,
@@ -366,11 +372,30 @@ export class Webhooks {
           return res.status(200).json({success: true, ignored: true});
         }
 
-        // Error level for the same reason as a signature failure: an event that matches no
-        // email row is silently lost, and SES gives up after its retries. A run of these
-        // means the send path is not stamping `messageId`, which is invisible from outside.
+
+        const mailTimestamp = typeof body.mail?.timestamp === 'string' ? Date.parse(body.mail.timestamp) : NaN;
+        const age = Date.now() - mailTimestamp;
+        if (SES_OUTBOUND_EVENTS.has(eventType) && Number.isFinite(age) && age >= -60_000 && age <= SES_CORRELATION_RETRY_MS) {
+          // The verified SNS message is not matched yet. Do not make up a row or
+          // mark any recipient delivered. The same notification can be retried after
+          // the SES response was stored, without a second email send.
+          signale.warn(`[WEBHOOK] ${eventType} event waiting for correlation: ${messageId}`);
+          return res.status(503).json({success: false, error: 'SES message correlation pending'});
+        }
         signale.error(`[WEBHOOK] ${eventType} event dropped — no email found for messageId: ${messageId}`);
         return res.status(404).json({success: false, error: 'Email not found'});
+      }
+
+
+      // Record verified SES transport evidence before mutating Email or contact state.
+      // If the ledger write fails, ask SNS to retry before applying any side effects.
+      if (SES_OUTBOUND_EVENTS.has(eventType)) {
+        try {
+          await ReputationControlService.recordSesEvent(email.id);
+        } catch (error) {
+          signale.error(`[WEBHOOK] Could not record SES event health for email ${email.id}:`, error);
+          return res.status(503).json({success: false, error: 'SES event ledger temporarily unavailable'});
+        }
       }
 
       // Mail addressed to the SES mailbox simulator is a rehearsal of bounce handling, not a
@@ -586,15 +611,6 @@ export class Webhooks {
         // event would downgrade a suppression.
         data: {...updateData, status: nextStatus(email.status, updateData.status as EmailStatus | undefined)},
       });
-
-      // Any accepted SES notification confirms that the SNS event path is alive.
-      // This is best-effort so reputation metrics never interfere with delivery
-      // updates or SNS acknowledgement.
-      try {
-        await ReputationControlService.recordSesEvent(email.id);
-      } catch (error) {
-        signale.warn(`[WEBHOOK] Could not record SES event health for email ${email.id}:`, error);
-      }
 
       // The campaign counters the stats endpoint reads live on the campaign row, and this
       // event has just moved one of them. They are not incremented from here: this handler

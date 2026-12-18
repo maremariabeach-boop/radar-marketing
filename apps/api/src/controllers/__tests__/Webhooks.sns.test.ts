@@ -9,6 +9,7 @@ import {ContactService} from '../../services/ContactService';
 import {Keys} from '../../services/keys';
 import {NtfyService} from '../../services/NtfyService';
 import {SecurityService} from '../../services/SecurityService';
+import {ReputationControlService} from '../../services/ReputationControlService';
 import {Webhooks} from '../Webhooks';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 
@@ -332,10 +333,35 @@ describe('Webhooks - SES event notifications', () => {
       expect(updated?.deliveredAt).toBeNull();
     });
 
-    it('404s an event for a messageId it does not know', async () => {
-      const captured = await post(notification('Delivery', 'ses-never-sent'));
+    it('503s a recent verified event until the worker stores the provider messageId, then reconciles it', async () => {
+      const messageId = 'ses-early-delivery';
+      const event = notification('Delivery', messageId);
+      const first = await post(event);
+      expect(first.status).toBe(503);
+      const email = await sentEmail(messageId);
+      const retried = await post(event);
+      expect(retried.status).toBe(200);
+      expect((await prisma.email.findUnique({where: {id: email.id}}))?.deliveredAt).toBeTruthy();
+    });
 
+    it('404s an old unmatched event and does not keep unrelated messages in SNS retry', async () => {
+      const captured = await post(notification('Delivery', 'ses-never-sent', {
+        mail: {messageId: 'ses-never-sent', timestamp: new Date(Date.now() - 16 * 60_000).toISOString()},
+      }));
       expect(captured.status).toBe(404);
+    });
+
+    it('requests retry when recording SES health fails, before mutating the recipient', async () => {
+      const email = await sentEmail('ses-ledger-write-retry');
+      const spy = vi.spyOn(ReputationControlService, 'recordSesEvent').mockRejectedValueOnce(new Error('transient'));
+      try {
+        expect((await post(notification('Delivery', 'ses-ledger-write-retry'))).status).toBe(503);
+        expect((await prisma.email.findUnique({where: {id: email.id}}))?.deliveredAt).toBeNull();
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await post(notification('Delivery', 'ses-ledger-write-retry'))).status).toBe(200);
+      expect((await prisma.email.findUnique({where: {id: email.id}}))?.deliveredAt).toBeTruthy();
     });
 
     it('acknowledges all tagged, untracked Plunk preview events', async () => {
@@ -355,9 +381,9 @@ describe('Webhooks - SES event notifications', () => {
       expect((await post(previewEvent('Bounce'))).status).toBe(200);
       expect((await post(previewEvent('Complaint'))).status).toBe(200);
 
-      // A missing database row is still an error for ordinary, untagged SES events.
-      expect((await post(notification('Send', 'ses-unmatched-send'))).status).toBe(404);
-      expect((await post(notification('Delivery', 'ses-unmatched-delivery'))).status).toBe(404);
+      // Ordinary, recent unmatched events are retried rather than silently lost.
+      expect((await post(notification('Send', 'ses-unmatched-send'))).status).toBe(503);
+      expect((await post(notification('Delivery', 'ses-unmatched-delivery'))).status).toBe(503);
     });
   });
   /**

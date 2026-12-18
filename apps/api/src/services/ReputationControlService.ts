@@ -626,6 +626,14 @@ export class ReputationControlService {
       }
 
       return {enabled: true, allowed: true};
+    }, {maxWait: 5_000, timeout: 20_000}).catch((error: unknown) => {
+      // No SES request has been started at this boundary. An expired transaction is
+      // rolled back; keep the original queued job pending rather than marking it failed.
+      // Any surviving reservation is still checked by the existing idempotency guard.
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2028') {
+        return {enabled: true, allowed: false, defer: true, reason: 'Controle de reputação ocupado; nova verificação em breve.'};
+      }
+      throw error;
     });
   }
 

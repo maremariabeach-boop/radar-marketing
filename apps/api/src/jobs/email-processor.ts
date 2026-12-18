@@ -534,10 +534,8 @@ export async function createEmailWorker() {
           attachments: email.attachments as {filename: string; content: string; contentType: string}[] | null,
         });
 
-        if (reputationGuardEnabled) {
-          await ReputationControlService.markAccepted(emailId);
-        }
-
+        // Persist the SES correlation first: an SNS notification may arrive immediately.
+        // The reservation is still held and any failure before the write remains ambiguous.
         // Mark as sent with SES message ID.
         //
         // Guarded on `sentAt` still being null so the campaign counter below is only
@@ -559,6 +557,10 @@ export async function createEmailWorker() {
             simulated: isMailboxSimulatorAddress(recipientEmail),
           },
         });
+
+        if (reputationGuardEnabled) {
+          await ReputationControlService.markAccepted(emailId);
+        }
 
         // Zero rows means another run already stamped this email -- SES accepted the
         // message, then the job was retried. Everything below sends a second signal
