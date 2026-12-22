@@ -890,3 +890,27 @@ describe('SES header serialization', () => {
     expect(headerSection).toContain('Content-Type:');
   });
 });
+
+
+describe('SES correlation tags', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('passes Plunk email and campaign identifiers as SES message tags', async () => {
+    const {sendRawEmail: realSendRawEmail, ses} = await vi.importActual<typeof import('../SESService')>('../SESService');
+
+    await realSendRawEmail({
+      from: {name: 'Sender', email: 'sender@example.com'},
+      to: ['recipient@example.com'],
+      content: {subject: 'Test Subject', html: '<p>Hello world</p>'},
+      tags: {plunk_email_id: 'email-123', plunk_campaign_id: 'campaign-456'},
+    });
+
+    const callArgs = (ses.sendRawEmail as Mock).mock.calls[0][0];
+    expect(callArgs.Tags).toEqual([
+      {Name: 'plunk_email_id', Value: 'email-123'},
+      {Name: 'plunk_campaign_id', Value: 'campaign-456'},
+    ]);
+  });
+});
