@@ -41,6 +41,7 @@ import {SecurityService} from '../services/SecurityService.js';
 import {getSendingQuota, sendRawEmail} from '../services/SESService.js';
 
 const REPUTATION_RECHECK_DELAY_MS = 5 * 60 * 1000;
+const REPUTATION_PAUSE_RECHECK_DELAY_MS = 24 * 60 * 60 * 1000;
 const RADAR_NATIVE_JOURNEY_KEY = 'welcome-promo20-v1';
 
 type NativeJourneyContext = {
@@ -394,7 +395,10 @@ export async function createEmailWorker() {
         if (reservation.enabled && !reservation.allowed) {
           if (reservation.defer !== false) {
             signale.warn(`[EMAIL-PROCESSOR] Deferring email ${emailId}: ${reservation.reason}`);
-            await deferEmailForReputation(job, emailId, reservation.retryAt);
+            const retryAt = reservation.retryAt || new Date(
+              Date.now() + (reservation.reason?.includes('ocupado') ? REPUTATION_RECHECK_DELAY_MS : REPUTATION_PAUSE_RECHECK_DELAY_MS),
+            );
+            await deferEmailForReputation(job, emailId, retryAt);
           }
 
           await prisma.email.update({
