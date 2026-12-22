@@ -10,10 +10,10 @@
  * doing before this logic is next changed.
  */
 
-import {CampaignStatus, EmailStatus} from '@plunk/db';
+import {CampaignStatus, EmailStatus, WorkflowExecutionStatus} from '@plunk/db';
 import {isMailboxSimulatorAddress} from '@plunk/shared';
 import type {SendEmailJobData} from '@plunk/types';
-import {type Job, Worker} from 'bullmq';
+import {DelayedError, type Job, Worker} from 'bullmq';
 import signale from 'signale';
 
 import {
@@ -21,6 +21,7 @@ import {
   EMAIL_RATE_LIMIT_PER_SECOND,
   EMAIL_WORKER_CONCURRENCY,
   EMAIL_WORKER_MAX_CONCURRENCY,
+  RADAR_NATIVE_JOURNEY_GUARD_URL,
 } from '../app/constants.js';
 import {prisma} from '../database/prisma.js';
 import {CampaignService} from '../services/CampaignService.js';
@@ -28,14 +29,99 @@ import {
   bodyHasListManagementLink,
   buildEmailHeaders,
   classifyEmail,
+  isCommercialEmail,
   withSourceEmail,
 } from '../services/EmailHeaderService.js';
 import {EmailService} from '../services/EmailService.js';
 import {EventService} from '../services/EventService.js';
 import {MeterService} from '../services/MeterService.js';
 import {emailQueue} from '../services/QueueService.js';
+import {ReputationControlService} from '../services/ReputationControlService.js';
 import {SecurityService} from '../services/SecurityService.js';
 import {getSendingQuota, sendRawEmail} from '../services/SESService.js';
+
+const REPUTATION_RECHECK_DELAY_MS = 5 * 60 * 1000;
+const RADAR_NATIVE_JOURNEY_KEY = 'welcome-promo20-v1';
+
+type NativeJourneyContext = {
+  journeyKey: string;
+  signupAt: string;
+  activationAt: string;
+  customerKey: string;
+  source: string;
+  sourceEventId: string;
+};
+
+function nativeJourneyContext(context: unknown): NativeJourneyContext | null {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return null;
+  const native = (context as Record<string, unknown>).radarNativeJourney;
+  if (!native || typeof native !== 'object' || Array.isArray(native)) return null;
+  const value = native as Record<string, unknown>;
+  return {
+    journeyKey: String(value.journeyKey || ''),
+    signupAt: String(value.signupAt || ''),
+    activationAt: String(value.activationAt || ''),
+    customerKey: String(value.customerKey || ''),
+    source: String(value.source || ''),
+    sourceEventId: String(value.sourceEventId || ''),
+  };
+}
+
+async function checkRadarNativeEligibility(
+  guardUrl: string,
+  projectSecret: string,
+  contactId: string,
+  native: NativeJourneyContext,
+): Promise<{eligible: boolean; reason?: string}> {
+  if (!guardUrl || !projectSecret) throw new Error('Radar eligibility guard is not configured');
+  const url = new URL(guardUrl);
+  const localHttp = process.env.NODE_ENV !== 'production' && url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !localHttp) throw new Error('Radar eligibility guard must use HTTPS');
+  if (url.username || url.password || url.search || url.hash) throw new Error('Radar eligibility guard URL is invalid');
+  const response = await fetch(url, {
+    method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(5_000),
+    headers: {'content-type': 'application/json', authorization: `Bearer ${projectSecret}`},
+    body: JSON.stringify({contactId, ...native}),
+  });
+  if (!response.ok) throw new Error(`Radar eligibility guard returned HTTP ${response.status}`);
+  const result = (await response.json()) as Record<string, unknown>;
+  if (typeof result.eligible !== 'boolean' || result.journeyKey !== native.journeyKey
+    || result.signupAt !== native.signupAt || result.activationAt !== native.activationAt) {
+    throw new Error('Radar eligibility guard response did not match the native journey context');
+  }
+  return {eligible: result.eligible, reason: typeof result.reason === 'string' ? result.reason : undefined};
+}
+
+async function cancelNativeExecution(executionId: string, reason: string): Promise<void> {
+  await prisma.$transaction(async tx => {
+    await tx.workflowExecution.updateMany({
+      where: {
+        id: executionId,
+        status: {in: [WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.WAITING]},
+      },
+      data: {status: WorkflowExecutionStatus.CANCELLED, completedAt: new Date(), exitReason: reason},
+    });
+    await tx.email.updateMany({
+      where: {workflowExecutionId: executionId, status: EmailStatus.PENDING},
+      data: {status: EmailStatus.FAILED, error: reason},
+    });
+  });
+}
+
+async function deferEmailForReputation(
+  job: Job<SendEmailJobData>,
+  emailId: string,
+  retryAt?: Date,
+): Promise<never> {
+  await prisma.email.updateMany({where: {id: emailId, status: EmailStatus.SENDING}, data: {status: EmailStatus.PENDING}});
+  await job.moveToDelayed(
+    Math.max(Date.now() + 1, retryAt?.getTime() ?? Date.now() + REPUTATION_RECHECK_DELAY_MS),
+    job.token,
+  );
+  throw new DelayedError();
+}
 
 /**
  * Determine the email sending rate limit (emails per second)
@@ -103,6 +189,13 @@ export async function createEmailWorker() {
           project: true,
           template: {select: {type: true}},
           campaign: {select: {type: true, status: true}},
+          workflowExecution: {
+            select: {
+              status: true,
+              context: true,
+              workflow: {select: {enabled: true, triggerConfig: true}},
+            },
+          },
         },
       });
 
@@ -139,6 +232,8 @@ export async function createEmailWorker() {
             error: `Campaign ${email.campaign.status.toLowerCase()}`,
           },
         });
+        await ReputationControlService.releaseDispatch(emailId);
+        await ReputationControlService.releaseCampaignRecipients(email.campaignId!, 1);
 
         // No `finalizeIfDone` here: it only advances a campaign that is still
         // SENDING, and this branch runs precisely when it is not.
@@ -159,11 +254,31 @@ export async function createEmailWorker() {
         // Cancelled emails are terminal for the campaign — finalize so it doesn't
         // stay stuck in SENDING forever waiting on emails that will never be sent.
         if (email.campaignId) {
+          await ReputationControlService.releaseDispatch(emailId);
+          await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
           await CampaignService.finalizeIfDone(email.campaignId);
         }
         return;
       }
 
+      const nativeJourney = nativeJourneyContext(email.workflowExecution?.context);
+      // Any native marker is commercial. The final send guard rejects malformed
+      // markers, transactional templates and recipient overrides.
+      const emailClass = nativeJourney ? 'marketing' : classifyEmail({
+        sourceType: email.sourceType,
+        templateType: email.template?.type,
+        campaignType: email.campaign?.type,
+        isCampaign: email.campaignId !== null,
+      });
+      const commercial = Boolean(nativeJourney) || isCommercialEmail({
+        sourceType: email.sourceType,
+        templateType: email.template?.type,
+        campaignType: email.campaign?.type,
+        isCampaign: email.campaignId !== null,
+      });
+
+      let reputationGuardEnabled = false;
+      let providerAttemptStarted = false;
       try {
         // Update status to sending
         await prisma.email.update({
@@ -184,14 +299,6 @@ export async function createEmailWorker() {
             subscribeUrl: withSourceEmail(`${DASHBOARD_URI}/subscribe/${email.contact.id}`, emailId),
             manageUrl: withSourceEmail(`${DASHBOARD_URI}/manage/${email.contact.id}`, emailId),
           },
-        });
-
-        // Classify the email once: it decides both the unsubscribe footer and the
-        // standards-based headers below.
-        const emailClass = classifyEmail({
-          sourceType: email.sourceType,
-          templateType: email.template?.type,
-          campaignType: email.campaign?.type,
         });
 
         // Compile HTML with unsubscribe footer and badge.
@@ -273,7 +380,144 @@ export async function createEmailWorker() {
           throw new Error(`Project ${email.projectId} has been disabled due to a policy violation`);
         }
 
+        // Reserve project-wide capacity at the final boundary before SES. Delayed
+        // messages stay pending and can still be cancelled with the native campaign UI.
+        const reservation =
+          commercial
+            ? await ReputationControlService.reserveDispatch({
+                projectId: email.projectId,
+                emailId,
+                campaignId: email.campaignId,
+              })
+            : {enabled: false, allowed: true};
+        reputationGuardEnabled = reservation.enabled;
+        if (reservation.enabled && !reservation.allowed) {
+          if (reservation.defer !== false) {
+            signale.warn(`[EMAIL-PROCESSOR] Deferring email ${emailId}: ${reservation.reason}`);
+            await deferEmailForReputation(job, emailId, reservation.retryAt);
+          }
+
+          await prisma.email.update({
+            where: {id: emailId},
+            data: {status: EmailStatus.FAILED, error: reservation.reason || 'Reputation capacity unavailable'},
+          });
+          if (email.campaignId) {
+            await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
+            await CampaignService.finalizeIfDone(email.campaignId);
+          }
+          return;
+        }
+
+        // Revalidate at the final send boundary. This catches an opt-out, project
+        // disable, workflow cancellation/failure or campaign cancellation while this job rendered
+        // the message or waited in the worker. Release a held slot before stopping.
+        // COMPLETED/EXITED can have a final email queued normally. Cancellation
+        // and failure stop already-created emails. Fresh payment/offer decisions
+        // still need to be supplied by the Radar bridge.
+        const dispatchState = await prisma.email.findUnique({
+          where: {id: emailId},
+          select: {
+            status: true,
+            contact: {select: {subscribed: true}},
+            project: {select: {disabled: true}},
+            campaign: {select: {status: true}},
+            template: {select: {type: true}},
+            workflowExecution: {
+              select: {
+                status: true,
+                context: true,
+                workflow: {select: {enabled: true, triggerConfig: true}},
+              },
+            },
+          },
+        });
+        const dispatchNativeJourney = nativeJourneyContext(dispatchState?.workflowExecution?.context);
+        const nativeGuardBlockReason = dispatchNativeJourney && (
+          dispatchNativeJourney.journeyKey !== RADAR_NATIVE_JOURNEY_KEY ||
+          !dispatchNativeJourney.customerKey || !dispatchNativeJourney.sourceEventId ||
+          dispatchNativeJourney.source !== 'shopify_popup' ||
+          !dispatchNativeJourney.signupAt || !dispatchNativeJourney.activationAt ||
+          email.sourceType !== 'WORKFLOW' || dispatchState?.template?.type === 'TRANSACTIONAL' ||
+          Boolean(customHeaders?.['X-Plunk-Recipient-Override']) ||
+          dispatchState?.workflowExecution?.workflow?.enabled === false
+        ) || (nativeJourney && (!dispatchNativeJourney ||
+          nativeJourney.journeyKey !== dispatchNativeJourney.journeyKey ||
+          nativeJourney.signupAt !== dispatchNativeJourney.signupAt ||
+          nativeJourney.activationAt !== dispatchNativeJourney.activationAt ||
+          nativeJourney.sourceEventId !== dispatchNativeJourney.sourceEventId ||
+          nativeJourney.customerKey !== dispatchNativeJourney.customerKey))
+          ? 'Native commercial journey configuration is not eligible for dispatch' : null;
+        const dispatchBlockReason = !dispatchState
+          ? 'Email no longer exists'
+          : dispatchState.project.disabled
+            ? 'Project is disabled'
+            : commercial && !dispatchState.contact.subscribed
+              ? 'Contact is unsubscribed or suppressed'
+              : email.workflowExecutionId &&
+                  (!dispatchState.workflowExecution ||
+                    dispatchState.workflowExecution.status === WorkflowExecutionStatus.CANCELLED ||
+                    dispatchState.workflowExecution.status === WorkflowExecutionStatus.FAILED)
+                ? `Workflow execution ${dispatchState.workflowExecution?.status.toLowerCase() || 'unavailable'}`
+                : nativeGuardBlockReason
+                  ? nativeGuardBlockReason
+                : email.campaignId && dispatchState.campaign?.status !== CampaignStatus.SENDING
+                  ? `Campaign ${dispatchState.campaign?.status?.toLowerCase() || 'cancelled'}`
+                  : dispatchState.status !== EmailStatus.SENDING
+                    ? 'Email is no longer pending dispatch'
+                    : null;
+
+        if (dispatchBlockReason) {
+          if (nativeJourney && nativeGuardBlockReason && email.workflowExecutionId) {
+            await cancelNativeExecution(email.workflowExecutionId, nativeGuardBlockReason);
+          }
+          await prisma.email.updateMany({
+            where: {id: emailId, status: EmailStatus.SENDING},
+            data: {status: EmailStatus.FAILED, error: dispatchBlockReason},
+          });
+          if (reputationGuardEnabled) {
+            await ReputationControlService.releaseDispatch(emailId);
+          }
+          if (email.campaignId) {
+            await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
+          }
+          if (email.campaignId) await CampaignService.finalizeIfDone(email.campaignId);
+          return;
+        }
+
+        if (dispatchNativeJourney) {
+          let eligibility: {eligible: boolean; reason?: string};
+          try {
+            eligibility = await checkRadarNativeEligibility(
+              RADAR_NATIVE_JOURNEY_GUARD_URL,
+              email.project.secret,
+              email.contact.id,
+              dispatchNativeJourney,
+            );
+          } catch {
+            // Keep commercial capacity reserved only while a send is immediately
+            // dispatchable. A temporary Radar outage delays this one job safely.
+            if (reputationGuardEnabled) await ReputationControlService.releaseDispatch(emailId);
+            await deferEmailForReputation(job, emailId);
+          }
+          if (!eligibility!.eligible) {
+            const reason = eligibility!.reason || 'recipient_ineligible';
+            const exitReason = reason === 'confirmed_paid_purchase'
+              ? 'Confirmed paid purchase'
+              : reason === 'offer_unavailable_or_changed'
+                ? 'Offer unavailable'
+                : 'Marketing eligibility ended';
+            await cancelNativeExecution(email.workflowExecutionId!, exitReason);
+            await prisma.email.updateMany({
+              where: {id: emailId, status: EmailStatus.SENDING},
+              data: {status: EmailStatus.FAILED, error: exitReason},
+            });
+            if (reputationGuardEnabled) await ReputationControlService.releaseDispatch(emailId);
+            return;
+          }
+        }
+
         // Send via AWS SES
+        providerAttemptStarted = true;
         const result = await sendRawEmail({
           from: {
             name: fromName,
@@ -294,6 +538,8 @@ export async function createEmailWorker() {
           attachments: email.attachments as {filename: string; content: string; contentType: string}[] | null,
         });
 
+        // Persist the SES correlation first: an SNS notification may arrive immediately.
+        // The reservation is still held and any failure before the write remains ambiguous.
         // Mark as sent with SES message ID.
         //
         // Guarded on `sentAt` still being null so the campaign counter below is only
@@ -315,6 +561,10 @@ export async function createEmailWorker() {
             simulated: isMailboxSimulatorAddress(recipientEmail),
           },
         });
+
+        if (reputationGuardEnabled) {
+          await ReputationControlService.markAccepted(emailId);
+        }
 
         // Zero rows means another run already stamped this email -- SES accepted the
         // message, then the job was retried. Everything below sends a second signal
@@ -361,6 +611,27 @@ export async function createEmailWorker() {
           await CampaignService.finalizeIfDone(email.campaignId);
         }
       } catch (error) {
+        if (error instanceof DelayedError) {
+          throw error;
+        }
+
+        if (reputationGuardEnabled) {
+          try {
+            if (providerAttemptStarted) {
+              await ReputationControlService.markUnknown(emailId);
+            } else {
+              await ReputationControlService.releaseDispatch(emailId);
+              if (email.campaignId) {
+                await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
+              }
+            }
+          } catch (reservationError) {
+            signale.error(`[EMAIL-PROCESSOR] Could not finalize reputation reservation for ${emailId}:`, reservationError);
+          }
+        } else if (!providerAttemptStarted && email.campaignId) {
+          await ReputationControlService.releaseCampaignRecipients(email.campaignId, 1);
+        }
+
         signale.error(`[EMAIL-PROCESSOR] Failed to send email ${emailId}:`, error);
 
         // Mark as failed
