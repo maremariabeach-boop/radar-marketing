@@ -1,9 +1,9 @@
 import {beforeEach, describe, expect, it, vi, type Mock} from 'vitest';
-import {EmailSourceType, EmailStatus, TemplateType} from '@plunk/db';
+import {EmailSourceType, EmailStatus, TemplateType, type Contact, type Project} from '@plunk/db';
 import {ActionSchemas} from '@plunk/shared';
 import {EmailService} from '../EmailService';
 import {sendRawEmail} from '../SESService';
-import {factories} from '../../../../../test/helpers';
+import {factories, getPrismaClient} from '../../../../../test/helpers';
 
 // Mock AWS SDK globally (used by real SESService calls in MIME tests)
 vi.mock('@aws-sdk/client-ses', () => {
@@ -34,6 +34,7 @@ vi.mock('../SESService', () => ({
 describe('EmailService', () => {
   let projectId: string;
   let contactId: string;
+  const prisma = getPrismaClient();
 
   beforeEach(async () => {
     const {project} = await factories.createUserWithProject();
@@ -53,6 +54,27 @@ describe('EmailService', () => {
     vi.mocked(sendRawEmail).mockResolvedValue({
       messageId: 'ses-message-123',
     });
+  });
+
+  it('does not append a duplicate unsubscribe footer when a native template already has its dynamic Plunk link', () => {
+    const contact = {id: 'contact-footer-test', email: 'test@example.com', data: {}} as unknown as Contact;
+    const project = {name: 'Maré Maria', language: 'pt-BR', subscription: null} as unknown as Project;
+    const formattedBody = EmailService.format({
+      subject: 'Welcome',
+      body: '<html><body><footer><a href="{{unsubscribeUrl}}">Descadastrar</a></footer></body></html>',
+      data: {unsubscribeUrl: 'https://marketing.example/unsubscribe/contact-footer-test?e=email-footer-test'},
+    }).body;
+
+    const html = EmailService.compile({
+      content: formattedBody,
+      contact,
+      project,
+      includeUnsubscribe: true,
+      sourceEmailId: 'email-footer-test',
+    });
+
+    expect(html.match(/unsubscribe\/contact-footer-test/g)).toHaveLength(1);
+    expect(html).toContain('e=email-footer-test');
   });
 
   // ========================================
@@ -128,6 +150,22 @@ describe('EmailService', () => {
             from: 'test@example.com',
           }),
         ).rejects.toThrow(/cannot send marketing template to unsubscribed contact/i);
+      });
+
+      it('should REJECT sending HEADLESS commercial template via transactional API to unsubscribed contact', async () => {
+        const template = await factories.createTemplate({projectId, type: TemplateType.HEADLESS});
+        await prisma.contact.update({where: {id: contactId}, data: {subscribed: false}});
+
+        await expect(
+          EmailService.sendTransactionalEmail({
+            projectId,
+            contactId,
+            subject: 'Preview-like content',
+            body: '<p>Commercial content</p>',
+            from: 'sender@example.com',
+            templateId: template.id,
+          }),
+        ).rejects.toThrow('Cannot send a commercial template to unsubscribed contact');
       });
     });
 
@@ -265,7 +303,7 @@ describe('EmailService', () => {
     });
 
     describe('Template Type Determines Email Type', () => {
-      it('should use TRANSACTIONAL sourceType when campaign uses transactional template', async () => {
+      it('keeps a campaign commercial even when the attached template is transactional', async () => {
         const contact = await factories.createContact({
           projectId,
           subscribed: true,
@@ -288,7 +326,7 @@ describe('EmailService', () => {
           from: 'billing@example.com',
         });
 
-        expect(email.sourceType).toBe(EmailSourceType.TRANSACTIONAL);
+        expect(email.sourceType).toBe(EmailSourceType.CAMPAIGN);
       });
     });
   });
