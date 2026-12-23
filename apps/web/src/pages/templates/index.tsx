@@ -21,6 +21,7 @@ import {
   type VisibilityState,
 } from '@tanstack/react-table';
 import {DashboardLayout} from '../../components/DashboardLayout';
+import {MareMariaTemplateGallery} from '../../components/MareMariaTemplateGallery';
 import {
   BulkActionBar,
   DataTable,
@@ -369,6 +370,8 @@ export default function TemplatesPage() {
               </Link>
             </Button>
           </div>
+
+          <MareMariaTemplateGallery />
 
           {/* Control row. One aligned cluster of 32px-tall controls:
               - Search input: always present (both views).
