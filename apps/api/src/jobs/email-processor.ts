@@ -39,6 +39,7 @@ import {emailQueue} from '../services/QueueService.js';
 import {ReputationControlService} from '../services/ReputationControlService.js';
 import {SecurityService} from '../services/SecurityService.js';
 import {radarExpiryReason, radarHeader} from '../services/RadarDispatchGuard.js';
+import {EPIC_QUARANTINE_EMAILS} from '../services/epic-historical-quarantine.js';
 import {getSendingQuota, sendRawEmail} from '../services/SESService.js';
 
 const REPUTATION_RECHECK_DELAY_MS = 5 * 60 * 1000;
@@ -214,6 +215,13 @@ export async function createEmailWorker() {
       }
 
       if (email.status !== EmailStatus.PENDING) {
+        return;
+      }
+
+      // Historical ambiguous jobs must remain isolated across retries and reputation resumption.
+      // The immutable email ID also protects against missing or changed headers.
+      if (EPIC_QUARANTINE_EMAILS.has(emailId)) {
+        signale.warn(`[EMAIL-PROCESSOR] Historical Radar email ${emailId} remains quarantined`);
         return;
       }
 

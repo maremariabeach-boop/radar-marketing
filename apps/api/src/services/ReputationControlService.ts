@@ -11,6 +11,7 @@ import {prisma} from '../database/prisma.js';
 import {redis} from '../database/redis.js';
 import {HttpException} from '../exceptions/index.js';
 import {Keys} from './keys.js';
+import {evaluateBouncePolicy, MARE_MARIA_PROJECT_ID} from './ReputationPolicy.js';
 
 const WINDOW_24_HOURS_MS = 24 * 60 * 60 * 1000;
 const WINDOW_7_DAYS_MS = 7 * WINDOW_24_HOURS_MS;
@@ -64,6 +65,11 @@ export interface ReputationControlStatus {
   batchIntervalMinutes: number;
   automaticIncrease: boolean;
   acceptedLast24Hours: number;
+  observedAccepted24Hours: number;
+  hardBouncesReserved24Hours: number;
+  latestSesAcceptedAt: Date | null;
+  latestDeliveredAt: Date | null;
+  latestSnsProcessedAt: Date | null;
   reservedInProgress: number;
   unknownOutcomes: number;
   campaignAudienceReserved: number;
@@ -228,7 +234,7 @@ export class ReputationControlService {
     const control = await prisma.projectReputationControl.findUnique({where: {projectId}});
     const [acceptedLast24Hours, reservedInProgress, unknownOutcomes, campaign, hardBounces24Rows, hardBounces7Rows,
       hardBouncesForRateRows, complaints24Hours, complaints7Days, pendingEmails, failedBeforeDispatch, missingSesEvents,
-      dailyHistory] =
+      dailyHistory, observedAccepted, latestAccepted, latestDelivery, latestSns] =
       await Promise.all([
         prisma.reputationReservation.count({
           where: {projectId, status: ReputationReservationStatus.ACCEPTED, acceptedAt: {gte: cutoff24h}},
@@ -316,6 +322,10 @@ export class ReputationControlService {
               ORDER BY date_trunc('day', "acceptedAt")
             `
           : Promise.resolve([]),
+        prisma.email.count({where: {projectId, sentAt: {gte: cutoff24h}, simulated: false}}),
+        prisma.email.findFirst({where: {projectId, messageId: {not: null}, sentAt: {not: null}}, orderBy: {sentAt: 'desc'}, select: {sentAt: true}}),
+        prisma.email.findFirst({where: {projectId, deliveredAt: {not: null}}, orderBy: {deliveredAt: 'desc'}, select: {deliveredAt: true}}),
+        prisma.reputationReservation.findFirst({where: {projectId, snsEventAt: {not: null}}, orderBy: {snsEventAt: 'desc'}, select: {snsEventAt: true}}),
       ]);
 
     const hardBounces24Hours = Number(hardBounces24Rows[0]?.count ?? 0);
@@ -363,14 +373,16 @@ export class ReputationControlService {
     };
     const campaignAudienceReserved = campaign._sum.remainingRecipients || 0;
     const totalUsage = acceptedLast24Hours + reservedInProgress + unknownOutcomes + campaignAudienceReserved;
-    const bounceRate24Hours = acceptedLast24Hours > 0 ? (hardBouncesForRate / acceptedLast24Hours) * 100 : 0;
+    const bounceRate24Hours = observedAccepted > 0 ? (hardBounces24Hours / observedAccepted) * 100 : 0;
 
     let warning: string | null = null;
     if (missingSesEvents > 0) {
       warning = 'Há envios aceitos sem evento SES recebido após 15 minutos.';
     } else if (complaints24Hours > 0) {
       warning = 'Uma reclamação recente exige revisão antes de novos lotes.';
-    } else if (hardBounces24Hours >= 2) {
+    } else if (projectId === MARE_MARIA_PROJECT_ID && evaluateBouncePolicy(hardBounces24Hours, observedAccepted).pause) {
+      warning = 'Taxa de hard bounce de pelo menos 2% exige revisão.';
+    } else if (projectId !== MARE_MARIA_PROJECT_ID && hardBounces24Hours >= 2) {
       warning = 'Dois ou mais hard bounces em 24 horas exigem revisão.';
     } else if (hardBounces24Hours > 0) {
       warning = 'Hard bounce recente: reavalie os contatos antes do próximo lote.';
@@ -382,6 +394,11 @@ export class ReputationControlService {
       ...settings,
       remainingCapacity: Math.max(0, settings.dailyLimit - totalUsage),
       acceptedLast24Hours,
+      observedAccepted24Hours: observedAccepted,
+      hardBouncesReserved24Hours: hardBouncesForRate,
+      latestSesAcceptedAt: latestAccepted?.sentAt ?? null,
+      latestDeliveredAt: latestDelivery?.deliveredAt ?? null,
+      latestSnsProcessedAt: latestSns?.snsEventAt ?? null,
       selectedRecipients24Hours: selected._sum.totalRecipients || 0,
       cancelledBeforeDispatch24Hours: (cancelledRuns._sum.cancelledRecipients || 0) + releasedReservations,
       deliveredLast24Hours,
@@ -818,7 +835,7 @@ export class ReputationControlService {
     });
   }
 
-  /** A complaint or two hard bounces in 24h latches a pause until an operator resumes. */
+  /** A complaint or a material hard-bounce rate latches a pause until manual review. */
   public static async evaluateReputation(projectId: string): Promise<void> {
     await prisma.$transaction(async tx => {
       if (!(await this.lockProject(tx, projectId))) return;
@@ -826,7 +843,7 @@ export class ReputationControlService {
       if (!control?.enabled || control.paused) return;
 
       const cutoff24h = new Date(Date.now() - WINDOW_24_HOURS_MS);
-      const [complaints, bounceRows] = await Promise.all([
+      const [complaints, bounceRows, accepted] = await Promise.all([
         tx.email.count({where: {projectId, complainedAt: {gte: cutoff24h}}}),
         tx.$queryRaw<Array<{count: bigint}>>`
           SELECT COUNT(DISTINCT e."id")::bigint AS count
@@ -841,14 +858,17 @@ export class ReputationControlService {
                 AND ev."data"->>'bounceType' = 'Permanent'
             )
         `,
+        tx.email.count({where: {projectId, sentAt: {gte: cutoff24h}, simulated: false}}),
       ]);
       const bounces = Number(bounceRows[0]?.count ?? 0);
       const reason =
         complaints > 0
           ? 'Reclamação SES recente; novos envios comerciais pausados para revisão.'
-          : bounces >= 2
-            ? 'Dois ou mais hard bounces em 24 horas; novos envios comerciais pausados.'
-            : null;
+          : projectId === MARE_MARIA_PROJECT_ID
+            ? evaluateBouncePolicy(bounces, accepted).pause
+              ? 'Taxa de hard bounce de pelo menos 2% em 24 horas, com dois ou mais eventos; revisão necessária.'
+              : null
+            : bounces >= 2 ? 'Dois ou mais hard bounces em 24 horas; novos envios comerciais pausados.' : null;
       if (reason) {
         await tx.projectReputationControl.update({
           where: {projectId},
