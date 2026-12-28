@@ -38,6 +38,7 @@ import {MeterService} from '../services/MeterService.js';
 import {emailQueue} from '../services/QueueService.js';
 import {ReputationControlService} from '../services/ReputationControlService.js';
 import {SecurityService} from '../services/SecurityService.js';
+import {radarExpiryReason, radarHeader} from '../services/RadarDispatchGuard.js';
 import {getSendingQuota, sendRawEmail} from '../services/SESService.js';
 
 const REPUTATION_RECHECK_DELAY_MS = 5 * 60 * 1000;
@@ -115,8 +116,9 @@ async function deferEmailForReputation(
   job: Job<SendEmailJobData>,
   emailId: string,
   retryAt?: Date,
+  radarDeferred = false,
 ): Promise<never> {
-  await prisma.email.updateMany({where: {id: emailId, status: EmailStatus.SENDING}, data: {status: EmailStatus.PENDING}});
+  await prisma.email.updateMany({where: {id: emailId, status: EmailStatus.SENDING}, data: {status: EmailStatus.PENDING, ...(radarDeferred ? {error: 'RADAR_REPUTATION_DEFERRED'} : {})}});
   await job.moveToDelayed(
     Math.max(Date.now() + 1, retryAt?.getTime() ?? Date.now() + REPUTATION_RECHECK_DELAY_MS),
     job.token,
@@ -282,10 +284,11 @@ export async function createEmailWorker() {
       let providerAttemptStarted = false;
       try {
         // Update status to sending
-        await prisma.email.update({
-          where: {id: emailId},
+        const claimed = await prisma.email.updateMany({
+          where: {id: emailId, status: EmailStatus.PENDING, sentAt: null, messageId: null},
           data: {status: EmailStatus.SENDING},
         });
+        if (!claimed.count) return;
 
         // Format template variables in subject and body
         const contactData = (email.contact.data as Record<string, unknown>) || {};
@@ -398,7 +401,7 @@ export async function createEmailWorker() {
             const retryAt = reservation.retryAt || new Date(
               Date.now() + (reservation.reason?.includes('ocupado') ? REPUTATION_RECHECK_DELAY_MS : REPUTATION_PAUSE_RECHECK_DELAY_MS),
             );
-            await deferEmailForReputation(job, emailId, retryAt);
+            await deferEmailForReputation(job, emailId, retryAt, Boolean(radarHeader(email.headers, 'X-Radar-Campaign-Id')));
           }
 
           await prisma.email.update({
@@ -520,6 +523,15 @@ export async function createEmailWorker() {
           }
         }
 
+        const expiryReason = radarExpiryReason(email.headers);
+        if (expiryReason) {
+          await prisma.email.updateMany({
+            where: {id: emailId, status: EmailStatus.SENDING, sentAt: null, messageId: null},
+            data: {status: EmailStatus.FAILED, error: expiryReason},
+          });
+          if (reputationGuardEnabled) await ReputationControlService.releaseDispatch(emailId);
+          return;
+        }
         // Send via AWS SES
         providerAttemptStarted = true;
         const result = await sendRawEmail({
