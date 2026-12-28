@@ -2,6 +2,8 @@ import {Controller, Get, Middleware, Post} from '@overnightjs/core';
 import {ActionSchemas} from '@plunk/shared';
 import {z} from 'zod';
 import {ReputationControlService} from '../services/ReputationControlService.js';
+import {MARE_MARIA_PROJECT_ID} from '../services/ReputationPolicy.js';
+import {ses} from '../services/SESService.js';
 import {canCancelRadarMessage, matchesRadarCampaign, RADAR_CANCELLED} from '../services/RadarDispatchGuard.js';
 import type {NextFunction, Request, Response} from 'express';
 import {requirePublicKey, requireSecretKey} from '../middleware/auth.js';
@@ -67,6 +69,21 @@ export class Actions {
   @CatchAsync
   public async radarReputation(_req: Request, res: Response) {
     return res.json({success: true, data: await ReputationControlService.getStatus(res.locals.auth.projectId)});
+  }
+
+  @Get('radar/ses-quota')
+  @Middleware([requireSecretKey])
+  @CatchAsync
+  public async radarSesQuota(_req: Request, res: Response) {
+    if (res.locals.auth.projectId !== MARE_MARIA_PROJECT_ID) return res.status(403).json({success: false});
+    try {
+      const quota = await ses.getSendQuota({});
+      return res.json({success: true, data: {available: true, quota: {
+        Max24HourSend: quota.Max24HourSend, MaxSendRate: quota.MaxSendRate, SentLast24Hours: quota.SentLast24Hours,
+      }, checkedAt: new Date()}});
+    } catch {
+      return res.status(503).json({success: false, error: 'Consulta de quota SES indisponível.'});
+    }
   }
 
   @Get('radar/reputation/evidence')
