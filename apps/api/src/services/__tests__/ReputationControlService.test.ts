@@ -7,11 +7,21 @@ import {redis} from '../../database/redis';
 import {prisma as servicePrisma} from '../../database/prisma';
 import {factories, getPrismaClient} from '../../../../../test/helpers';
 import {ReputationControlService} from '../ReputationControlService';
+import {evaluateBouncePolicy} from '../ReputationPolicy';
+import {EPIC_QUARANTINE_EMAILS} from '../epic-historical-quarantine';
 import {Keys} from '../keys';
 
 describe('ReputationControlService', () => {
   const prisma = getPrismaClient();
   let projectId: string;
+
+  it('uses a minimum sample and a proportional hard bounce threshold', () => {
+    expect(evaluateBouncePolicy(1, 1).pause).toBe(false);
+    expect(evaluateBouncePolicy(2, 20).pause).toBe(true);
+    expect(evaluateBouncePolicy(2, 200).pause).toBe(false);
+    expect(evaluateBouncePolicy(20, 1000).pause).toBe(true);
+    expect(EPIC_QUARANTINE_EMAILS.size).toBe(94);
+  });
 
   beforeEach(async () => {
     const {project} = await factories.createUserWithProject();

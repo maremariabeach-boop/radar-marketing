@@ -68,6 +68,30 @@ export class Actions {
   public async radarReputation(_req: Request, res: Response) {
     return res.json({success: true, data: await ReputationControlService.getStatus(res.locals.auth.projectId)});
   }
+
+  @Get('radar/reputation/evidence')
+  @Middleware([requireSecretKey])
+  @CatchAsync
+  public async radarReputationEvidence(req: Request, res: Response) {
+    const input = z.object({from: z.string().datetime(), to: z.string().datetime(), after: z.string().uuid().optional()}).parse(req.query);
+    const from = new Date(input.from), to = new Date(input.to);
+    if (to <= from || to.getTime() - from.getTime() > 7 * 86400000) {
+      return res.status(400).json({success: false, error: 'Informe um intervalo de até sete dias.'});
+    }
+    const rows = await prisma.event.findMany({
+      where: {projectId: res.locals.auth.projectId, name: {in: ['email.bounce', 'email.complaint']},
+        createdAt: {gte: from, lt: to}},
+      orderBy: [{createdAt: 'asc'}, {id: 'asc'}], take: 201,
+      ...(input.after ? {cursor: {id: input.after}, skip: 1} : {}),
+      select: {id: true, name: true, emailId: true, createdAt: true, data: true,
+        email: {select: {messageId: true, sentAt: true, bouncedAt: true, complainedAt: true, simulated: true}}},
+    });
+    const data = rows.slice(0, 200).map(({data: payload, ...row}) => ({
+      ...row, bounceType: payload && typeof payload === 'object' && !Array.isArray(payload) ? payload.bounceType ?? null : null,
+    }));
+    return res.json({success: true, projectId: res.locals.auth.projectId, data, next: rows.length > 200 ? data[data.length - 1]?.id : null});
+  }
+
   /**
    * POST /v1/track
    * Track an event for a contact (creates/updates contact and tracks event)
