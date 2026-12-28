@@ -251,6 +251,7 @@ export class ReputationControlService {
           SELECT COUNT(DISTINCT e."id")::bigint AS count
           FROM "emails" e
           WHERE e."projectId" = ${projectId}
+            AND e."simulated" = false
             AND e."bouncedAt" >= ${cutoff24h}
             AND EXISTS (
               SELECT 1 FROM "events" ev
@@ -264,6 +265,7 @@ export class ReputationControlService {
           SELECT COUNT(DISTINCT e."id")::bigint AS count
           FROM "emails" e
           WHERE e."projectId" = ${projectId}
+            AND e."simulated" = false
             AND e."bouncedAt" >= ${cutoff7d}
             AND EXISTS (
               SELECT 1 FROM "events" ev
@@ -278,6 +280,7 @@ export class ReputationControlService {
           FROM "emails" e
           INNER JOIN "reputation_reservations" r ON r."emailId" = e."id"
           WHERE e."projectId" = ${projectId}
+            AND e."simulated" = false
             AND e."bouncedAt" >= ${cutoff24h}
             AND r."status" = 'ACCEPTED'
             AND r."acceptedAt" >= ${cutoff24h}
@@ -289,8 +292,8 @@ export class ReputationControlService {
                 AND ev."data"->>'bounceType' = 'Permanent'
             )
         `,
-        prisma.email.count({where: {projectId, complainedAt: {gte: cutoff24h}}}),
-        prisma.email.count({where: {projectId, complainedAt: {gte: cutoff7d}}}),
+        prisma.email.count({where: {projectId, simulated: false, complainedAt: {gte: cutoff24h}}}),
+        prisma.email.count({where: {projectId, simulated: false, complainedAt: {gte: cutoff7d}}}),
         prisma.email.count({where: {projectId, status: EmailStatus.PENDING, createdAt: {gte: cutoff24h}}}),
         prisma.email.count({
           where: {
@@ -844,11 +847,12 @@ export class ReputationControlService {
 
       const cutoff24h = new Date(Date.now() - WINDOW_24_HOURS_MS);
       const [complaints, bounceRows, accepted] = await Promise.all([
-        tx.email.count({where: {projectId, complainedAt: {gte: cutoff24h}}}),
+        tx.email.count({where: {projectId, simulated: false, complainedAt: {gte: cutoff24h}}}),
         tx.$queryRaw<Array<{count: bigint}>>`
           SELECT COUNT(DISTINCT e."id")::bigint AS count
           FROM "emails" e
           WHERE e."projectId" = ${projectId}
+            AND e."simulated" = false
             AND e."bouncedAt" >= ${cutoff24h}
             AND EXISTS (
               SELECT 1 FROM "events" ev

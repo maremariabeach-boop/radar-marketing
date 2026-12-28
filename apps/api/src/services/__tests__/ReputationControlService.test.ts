@@ -184,6 +184,17 @@ describe('ReputationControlService', () => {
     });
   });
 
+  it('does not count simulated bounces or complaints toward reputation', async () => {
+    const contact = await factories.createContact({projectId});
+    const email = await factories.createEmail(projectId, contact.id, {sourceType: EmailSourceType.CAMPAIGN});
+    const now = new Date();
+    await prisma.email.update({where: {id: email.id}, data: {simulated: true, bouncedAt: now, complainedAt: now}});
+    await prisma.event.create({data: {projectId, emailId: email.id, name: 'email.bounce', data: {bounceType: 'Permanent'}}});
+    await ReputationControlService.evaluateReputation(projectId);
+    const status = await ReputationControlService.getStatus(projectId);
+    expect(status).toMatchObject({paused: false, hardBounces24Hours: 0, complaints24Hours: 0});
+  });
+
   it('pauses when accepted mail has no SNS event after the reconciliation grace period', async () => {
     const acceptedContact = await factories.createContact({projectId});
     const acceptedEmail = await factories.createEmail(projectId, acceptedContact.id, {sourceType: EmailSourceType.CAMPAIGN});
