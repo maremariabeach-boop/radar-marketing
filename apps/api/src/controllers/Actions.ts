@@ -1,5 +1,8 @@
-import {Controller, Middleware, Post} from '@overnightjs/core';
+import {Controller, Get, Middleware, Post} from '@overnightjs/core';
 import {ActionSchemas} from '@plunk/shared';
+import {z} from 'zod';
+import {ReputationControlService} from '../services/ReputationControlService.js';
+import {canCancelRadarMessage, matchesRadarCampaign, RADAR_CANCELLED} from '../services/RadarDispatchGuard.js';
 import type {NextFunction, Request, Response} from 'express';
 import {requirePublicKey, requireSecretKey} from '../middleware/auth.js';
 import {idempotency} from '../middleware/idempotency.js';
@@ -20,6 +23,51 @@ import {DASHBOARD_URI} from '../app/constants.js';
  */
 @Controller('v1')
 export class Actions {
+  @Post('radar/campaigns/:campaignId/inspect')
+  @Middleware([requireSecretKey])
+  @CatchAsync
+  public async inspectRadar(req: Request, res: Response) {
+    const campaignId = z.string().min(1).max(200).parse(req.params.campaignId);
+    const ids = z.array(z.string().uuid()).min(1).max(100).parse(req.body.ids);
+    const rows = await prisma.email.findMany({
+      where: {projectId: res.locals.auth.projectId, id: {in: ids}},
+      select: {id: true, headers: true, status: true, sentAt: true, messageId: true, deliveredAt: true, bouncedAt: true, complainedAt: true, error: true, updatedAt: true},
+    });
+    return res.json({success: true, data: rows.filter(row => matchesRadarCampaign(row.headers, campaignId))
+      .map(({headers: _headers, error, ...row}) => ({...row, terminalReason: error?.startsWith('RADAR_') ? error : null}))});
+  }
+  @Post('radar/campaigns/:campaignId/cancel')
+  @Middleware([requireSecretKey])
+  @CatchAsync
+  public async cancelRadar(req: Request, res: Response) {
+    const campaignId = z.string().min(1).max(200).parse(req.params.campaignId);
+    const ids = [...new Set(z.array(z.string().uuid()).min(1).max(100).parse(req.body.ids))];
+    const projectId = res.locals.auth.projectId;
+    const rows = await prisma.email.findMany({
+      where: {projectId, id: {in: ids}},
+      select: {id: true, headers: true, status: true, sentAt: true, messageId: true},
+    });
+    const results = [];
+    for (const row of rows) {
+      if (!matchesRadarCampaign(row.headers, campaignId)) continue;
+      if (!canCancelRadarMessage(row, campaignId)) {
+        results.push({id: row.id, outcome: row.status === 'SENDING' ? 'in_flight' : 'preserved', status: row.status});
+        continue;
+      }
+      const changed = await prisma.email.updateMany({
+        where: {id: row.id, projectId, status: 'PENDING', sentAt: null, messageId: null},
+        data: {status: 'FAILED', error: RADAR_CANCELLED},
+      });
+      results.push({id: row.id, outcome: changed.count ? 'cancelled' : 'state_changed'});
+    }
+    return res.json({success: true, data: results, missingOrUnmatched: ids.length - results.length});
+  }
+  @Get('radar/reputation')
+  @Middleware([requireSecretKey])
+  @CatchAsync
+  public async radarReputation(_req: Request, res: Response) {
+    return res.json({success: true, data: await ReputationControlService.getStatus(res.locals.auth.projectId)});
+  }
   /**
    * POST /v1/track
    * Track an event for a contact (creates/updates contact and tracks event)
