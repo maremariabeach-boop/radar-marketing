@@ -95,18 +95,22 @@ export class Actions {
     if (to <= from || to.getTime() - from.getTime() > 7 * 86400000) {
       return res.status(400).json({success: false, error: 'Informe um intervalo de até sete dias.'});
     }
-    const rows = await prisma.event.findMany({
+    const [rows, acceptedBySource] = await Promise.all([prisma.event.findMany({
       where: {projectId: res.locals.auth.projectId, name: {in: ['email.bounce', 'email.complaint']},
         createdAt: {gte: from, lt: to}},
       orderBy: [{createdAt: 'asc'}, {id: 'asc'}], take: 201,
       ...(input.after ? {cursor: {id: input.after}, skip: 1} : {}),
       select: {id: true, name: true, emailId: true, createdAt: true, data: true,
         email: {select: {messageId: true, sentAt: true, bouncedAt: true, complainedAt: true, simulated: true}}},
-    });
+    }), prisma.email.groupBy({
+      by: ['sourceType'], where: {projectId: res.locals.auth.projectId, simulated: false,
+        messageId: {not: null}, sentAt: {gte: from, lt: to}}, _count: {_all: true},
+    })]);
     const data = rows.slice(0, 200).map(({data: payload, ...row}) => ({
       ...row, bounceType: payload && typeof payload === 'object' && !Array.isArray(payload) ? payload.bounceType ?? null : null,
     }));
-    return res.json({success: true, projectId: res.locals.auth.projectId, data, next: rows.length > 200 ? data[data.length - 1]?.id : null});
+    return res.json({success: true, projectId: res.locals.auth.projectId, acceptedBySource, data,
+      next: rows.length > 200 ? data[data.length - 1]?.id : null});
   }
 
   /**
