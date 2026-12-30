@@ -31,6 +31,7 @@ import {toast} from 'sonner';
 import useSWR from 'swr';
 import {detectUnsubscribeSignal} from '@plunk/shared';
 import {useActiveProject} from '../../lib/contexts/ActiveProjectProvider';
+import {getMareMariaStarterTemplate} from '../../lib/mareMariaTemplates';
 
 export default function CreateCampaignPage() {
   const router = useRouter();
@@ -54,6 +55,7 @@ export default function CreateCampaignPage() {
     const loadData = async () => {
       const {
         templateId,
+        starter,
         campaignId,
         name: queryName,
         subject: querySubject,
@@ -64,7 +66,17 @@ export default function CreateCampaignPage() {
         segmentId: querySegmentId,
       } = router.query;
 
-      if (templateId && typeof templateId === 'string') {
+      const mareMariaStarter = getMareMariaStarterTemplate(starter);
+
+      if (mareMariaStarter) {
+        setName(mareMariaStarter.name);
+        setSubject(mareMariaStarter.subject);
+        setBody(mareMariaStarter.body);
+        setFrom('contato@maremaria.com.br');
+        setFromName('Maré Maria');
+        setCampaignType(TemplateType.HEADLESS);
+        toast.success('Modelo Maré Maria carregado');
+      } else if (templateId && typeof templateId === 'string') {
         setLoadingTemplate(true);
         try {
           const template = await network.fetch<Template>('GET', `/templates/${templateId}`);
